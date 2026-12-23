@@ -13,8 +13,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: dist/*.AppImage
+          - os: windows-latest
+            artifact: dist/*.exe
+          - os: macos-latest
+            artifact: dist/*.dmg
     runs-on: ${{ matrix.os }}
+    # macOS runners sometimes never start; that must not fail the run.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,55 +33,27 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npx electron-builder --publish never
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DSLViewer-${{ matrix.os }}
-          path: |
-            dist/*.AppImage
-            dist/*.exe
-            dist/*.dmg
-          if-no-files-found: error
-
-  build-mac:
-    # Optional: macOS runners sometimes never start; that must not block
-    # the release (and therefore in-app updates) for Linux/Windows.
-    continue-on-error: true
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: npx electron-builder --publish never
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DSLViewer-macos-latest
-          path: dist/*.dmg
-          if-no-files-found: error
-
-  release:
-    needs: [build, build-mac]
-    if: ${{ always() && needs.build.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - name: Create GitHub Release for the current version
+      - name: Add installer to the release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          mapfile -t FILES < <(find artifacts -maxdepth 1 -type f)
-          echo "Release assets: ${FILES[*]}"
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            echo "Release v$VERSION already exists, uploading assets"
-            gh release upload "v$VERSION" "${FILES[@]}" --clobber
-          else
-            gh release create "v$VERSION" "${FILES[@]}" --title "DSLViewer $VERSION" --generate-notes
-          fi
+          # First job to finish creates the release, the others upload
+          # into it. Retry to survive two jobs finishing at the same time.
+          for i in $(seq 1 10); do
+            if gh release view "v$VERSION" >/dev/null 2>&1; then
+              if gh release upload "v$VERSION" ${{ matrix.artifact }} --clobber; then
+                exit 0
+              fi
+            else
+              if gh release create "v$VERSION" ${{ matrix.artifact }} \
+                   --title "DSLViewer $VERSION" --generate-notes; then
+                exit 0
+              fi
+            fi
+            echo "Release v$VERSION busy, retrying..."
+            sleep 15
+          done
+          echo "Could not add installer to release v$VERSION"
+          exit 1
