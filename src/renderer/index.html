@@ -31,6 +31,7 @@
     <option value="dsl">DSL</option>
   </select>
   <button id="btn-update" title="Zkontrolovat aktualizace">Aktualizace</button>
+  <button id="btn-settings" title="Nastavení">⚙ Nastavení</button>
 </header>
 <div id="update-banner" hidden>
   <span id="update-text"></span>
@@ -70,6 +71,34 @@
   </section>
 </main>
 <footer id="status">Připraveno</footer>
+<div id="settings-overlay" hidden>
+  <div id="settings-dialog" role="dialog" aria-label="Nastavení">
+    <div class="settings-head">
+      <strong>Nastavení</strong>
+      <button id="btn-close-settings" title="Zavřít">✕</button>
+    </div>
+    <div class="settings-tabs">
+      <button class="settings-tab active" data-tab="general">Obecné</button>
+      <button class="settings-tab" data-tab="version">Verze</button>
+    </div>
+    <section class="settings-page" id="settings-general">
+      <h3>Vzhled</h3>
+      <label class="radio-row"><input type="radio" name="theme" value="system"> Podle systému</label>
+      <label class="radio-row"><input type="radio" name="theme" value="light"> Světlý</label>
+      <label class="radio-row"><input type="radio" name="theme" value="dark"> Tmavý</label>
+      <p class="settings-note">Diagram zůstává na bílém pozadí jako v exportu, mění se vzhled aplikace.</p>
+    </section>
+    <section class="settings-page" id="settings-version" hidden>
+      <h3>Verze aplikace</h3>
+      <p>Aktuální verze: <strong id="settings-current-version">…</strong></p>
+      <p id="settings-update-status">Aktualizace se kontroluje automaticky po startu a každých 6 hodin.</p>
+      <div class="settings-actions">
+        <button id="btn-settings-check">Zkontrolovat aktualizace</button>
+        <button id="btn-settings-install" hidden>Stáhnout a nainstalovat</button>
+      </div>
+    </section>
+  </div>
+</div>
 <script src="renderer.js"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron')
 const { spawn } = require('node:child_process');
 const updater = require('./updater');
 const { scanFolder, isInsideFolder } = require('./folder');
+const { createIncludeResolver } = require('../core/include');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseDsl } = require('../core/parser');
@@ -14,9 +15,7 @@ let mainWindow = null;
 
 function parseSource(source, filePath) {
   const baseDir = filePath ? path.dirname(filePath) : process.cwd();
-  return parseDsl(source, {
-    includeResolver: (p) => fs.readFileSync(path.resolve(baseDir, p), 'utf8'),
-  });
+  return parseDsl(source, { includeResolver: createIncludeResolver(baseDir) });
 }
 
 function summarize(workspace) {

@@ -49,3 +49,26 @@ test('isInsideFolder guards path traversal', () => {
   assert.ok(!isInsideFolder(root, path.join(root, '..', 'etc', 'passwd')));
   assert.ok(!isInsideFolder(root, root));
 });
+
+test('scanFolder marks included model fragments and counts included elements', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-include-'));
+  fs.mkdirSync(path.join(root, 'model'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'model', 'system.dsl'),
+    'system = softwareSystem "${NAME}" "Desc" { app = container "App" "Desc" "Node" }');
+  fs.writeFileSync(path.join(root, 'workspace.dsl'), `workspace "W" {
+    model {
+      user = person "User" "Desc"
+      !var NAME "System One"
+      !include model
+      user -> system "Uses"
+    }
+    views { systemContext system "Context" { include * } }
+  }`);
+  const { files } = scanFolder(root);
+  const fragment = files.find(f => f.name === 'system.dsl');
+  assert.deepStrictEqual(fragment.includedBy, ['workspace.dsl']);
+  assert.strictEqual(fragment.isFragment, true);
+  const main = files.find(f => f.name === 'workspace.dsl');
+  assert.strictEqual(main.elements, 3); // user + included system + its container
+  assert.deepStrictEqual(main.views.map(v => v.key), ['Context']);
+});

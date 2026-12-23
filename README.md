@@ -74,6 +74,15 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   Panel má hledání a tlačítko pro znovu načtení složky.
 - **Ovládání diagramu přímo v pohledu** (od 0.3.0): plovoucí `−` / procenta /
   `+` / `Fit` vpravo dole, zoom Ctrl+kolečkem a posun tažením myši.
+- **Nastavení** (od 0.4.0, tlačítko ⚙ nebo Ctrl+,): záložka **Obecné**
+  s volbou vzhledu světlý / tmavý / podle systému a záložka **Verze**
+  s aktuální verzí, ruční kontrolou aktualizace a instalací nové verze.
+- **`!include` modely** (opraveno v 0.4.0): `!include` umí soubor i celý
+  adresář (rekurzivně, jako originál), vnořené include se řeší relativně
+  k souboru, který je obsahuje, a `!var` se vyhodnocuje postupně — stejný
+  model soubor lze zahrnout opakovaně s jinou hodnotou proměnné. Ve stromu
+  složky jsou include fragmenty označené a pohledy zahrnujícího souboru
+  počítají i s prvky z includů.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor

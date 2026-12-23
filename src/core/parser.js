@@ -107,9 +107,8 @@ function extractConstants(source) {
 
 class Parser {
   constructor(source, options = {}) {
-    const { constants, cleaned } = extractConstants(source);
-    this.constants = { ...constants, ...(options.constants || {}) };
-    this.tokens = tokenize(cleaned, this.constants);
+    this.constants = { ...(options.constants || {}) };
+    this.tokens = tokenize(source);
     this.pos = 0;
     this.options = options;
     this.warnings = [];
@@ -129,7 +128,13 @@ class Parser {
   }
 
   peek(offset = 0) { return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]; }
-  next() { return this.tokens[this.pos++]; }
+  next() {
+    const t = this.tokens[this.pos++];
+    if ((t.type === 'string' || t.type === 'ident') && t.value.includes('${')) {
+      return { ...t, value: substitute(t.value, this.constants) };
+    }
+    return t;
+  }
   atEof() { return this.peek().type === 'eof'; }
   isIdent(value, offset = 0) {
     const t = this.peek(offset);
@@ -181,12 +186,23 @@ class Parser {
 
   parseDirective(context) {
     const d = this.next();
+    if (d.value === '!const' || d.value === '!var') {
+      const name = this.next().value;
+      const valueTok = this.peek().line === d.line ? this.next() : null;
+      const value = valueTok ? valueTok.value : '';
+      if (d.value === '!const' && name in this.constants && this.constants[name] !== value) {
+        this.warn(d.line, `!const ${name} už je definována, nová hodnota ignorována`);
+      } else {
+        this.constants[name] = value;
+      }
+      return;
+    }
     if (d.value === '!include') {
       const arg = this.next();
       const path = arg.value;
       if (typeof this.options.includeResolver === 'function') {
         try {
-          const included = this.options.includeResolver(path);
+          const included = this.options.includeResolver(path, d.baseDir);
           if (included) { this.mergeIncluded(included, context); return; }
         } catch (e) { this.warn(d.line, `!include ${path}: ${e.message}`); return; }
       }
@@ -260,10 +276,19 @@ class Parser {
   }
 
   mergeIncluded(source, context) {
-    // Parse the included fragment in this parser by splicing its tokens in.
-    const { constants, cleaned } = extractConstants(source);
-    Object.assign(this.constants, constants);
-    const tokens = tokenize(cleaned, this.constants).filter(t => t.type !== 'eof');
+    // Parse included fragments in this parser by splicing their tokens in.
+    // Each fragment keeps its base directory for nested !include paths, and
+    // ${variables} substitute when consumed, so a model file included
+    // repeatedly with different !var values produces distinct elements.
+    const fragments = Array.isArray(source) ? source
+      : typeof source === 'string' ? [{ content: source }]
+      : [source];
+    const tokens = [];
+    for (const fragment of fragments) {
+      const fragmentTokens = tokenize(fragment.content).filter(t => t.type !== 'eof');
+      for (const t of fragmentTokens) t.baseDir = fragment.baseDir;
+      tokens.push(...fragmentTokens);
+    }
     this.tokens.splice(this.pos, 0, ...tokens);
   }
 

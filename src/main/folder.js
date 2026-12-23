@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseDsl } = require('../core/parser');
+const { createIncludeResolver } = require('../core/include');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.github', 'target', '__pycache__']);
 const MAX_DEPTH = 6;
@@ -61,9 +62,7 @@ function scanFolder(root) {
     try {
       const source = fs.readFileSync(filePath, 'utf8');
       const baseDir = path.dirname(filePath);
-      const workspace = parseDsl(source, {
-        includeResolver: (p) => fs.readFileSync(path.resolve(baseDir, p), 'utf8'),
-      });
+      const workspace = parseDsl(source, { includeResolver: createIncludeResolver(baseDir) });
       entry.workspaceName = workspace.name;
       entry.views = workspace.views.map(v => ({ key: v.key, title: v.title, type: v.type }));
       entry.elements = workspace.model.elements.length;
@@ -72,6 +71,30 @@ function scanFolder(root) {
     }
     return entry;
   });
+  // Mark files that another file in the folder includes, so the tree can
+  // label model fragments instead of presenting them as standalone workspaces.
+  const byPath = new Map(files.map(f => [path.resolve(f.filePath), f]));
+  for (const file of files) {
+    file.includedBy = [];
+  }
+  for (const file of files) {
+    let source = '';
+    try { source = fs.readFileSync(file.filePath, 'utf8'); } catch { continue; }
+    for (const match of source.matchAll(/^\s*!include\s+(?:"([^"]+)"|(\S+))/gim)) {
+      const target = path.resolve(path.dirname(file.filePath), match[1] || match[2]);
+      const direct = byPath.get(target);
+      if (direct && direct !== file) direct.includedBy.push(file.relativePath);
+      for (const candidate of files) {
+        if (candidate !== file && isInsideFolder(target, candidate.filePath) &&
+            !candidate.includedBy.includes(file.relativePath)) {
+          candidate.includedBy.push(file.relativePath);
+        }
+      }
+    }
+  }
+  for (const file of files) {
+    file.isFragment = file.includedBy.length > 0 && file.views.length === 0;
+  }
   return { root, files };
 }
 

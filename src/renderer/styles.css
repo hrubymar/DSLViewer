@@ -107,3 +107,58 @@ footer .err { color: #ff8a8a; }
 #zoom-level { color: #9fb0c7; font-size: 12px; min-width: 44px; text-align: center; }
 #diagram { cursor: grab; }
 #diagram:active { cursor: grabbing; }
+
+/* ---------------------------------------------------------- settings */
+#settings-overlay {
+  position: fixed; inset: 0; z-index: 50; display: flex;
+  align-items: center; justify-content: center;
+  background: rgba(8, 12, 20, .55);
+}
+#settings-overlay[hidden] { display: none; }
+#settings-dialog {
+  width: min(520px, 92vw); max-height: 86vh; overflow: auto;
+  background: #1a212e; color: #e8ecf3; border: 1px solid #3a4a66;
+  border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.5); padding: 18px 20px;
+}
+.settings-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
+.settings-tabs { display: flex; gap: 6px; margin: 16px 0 6px; border-bottom: 1px solid #2c3647; }
+.settings-tab {
+  background: transparent; border: 0; border-bottom: 2px solid transparent;
+  color: #9fb0c7; padding: 8px 14px; font-size: 14px; cursor: pointer; border-radius: 0;
+}
+.settings-tab.active { color: #fff; border-bottom-color: #5ea9e6; font-weight: 600; }
+.settings-page h3 { margin: 16px 0 10px; font-size: 14px; color: #9fb0c7; text-transform: uppercase; letter-spacing: .05em; }
+.radio-row { display: flex; align-items: center; gap: 9px; padding: 7px 4px; cursor: pointer; font-size: 14.5px; }
+.settings-note { color: #7d8fa9; font-size: 12.5px; }
+.settings-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+#btn-settings-install { background: #1d5a8f; font-weight: 600; }
+
+/* ---------------------------------------------------------- light theme */
+body[data-theme="light"] { background: #eef1f6; color: #1c2735; }
+body[data-theme="light"] header { background: #ffffff; border-bottom-color: #d3dbe6; }
+body[data-theme="light"] .brand span { color: #1168bd; }
+body[data-theme="light"] button,
+body[data-theme="light"] select { background: #f2f5f9; color: #1c2735; border-color: #c4d0de; }
+body[data-theme="light"] button:hover,
+body[data-theme="light"] select:hover { background: #e3ebf5; }
+body[data-theme="light"] .view-label,
+body[data-theme="light"] .version-badge { color: #5a6b80; }
+body[data-theme="light"] .pane-title { background: #f7f9fc; color: #5a6b80; border-bottom-color: #d3dbe6; }
+body[data-theme="light"] #sidebar { background: #f7f9fc; border-right-color: #d3dbe6; }
+body[data-theme="light"] #folder-search { background: #fff; color: #1c2735; border-color: #c4d0de; }
+body[data-theme="light"] .tree-file { color: #1c2735; }
+body[data-theme="light"] .tree-file:hover { background: #e3ebf5; }
+body[data-theme="light"] .tree-file.active { background: #1168bd; color: #fff; }
+body[data-theme="light"] .tree-view { color: #44566c; }
+body[data-theme="light"] .tree-view:hover { background: #e3ebf5; color: #1c2735; }
+body[data-theme="light"] .tree-views { border-left-color: #d3dbe6; }
+body[data-theme="light"] .editor-wrap { background: #ffffff; }
+body[data-theme="light"] #editor { color: #1c2735; }
+body[data-theme="light"] #line-numbers { color: #9aa9bc; }
+body[data-theme="light"] #problems { background: #f7f9fc; border-top-color: #d3dbe6; }
+body[data-theme="light"] .divider { background: #d3dbe6; }
+body[data-theme="light"] footer { background: #ffffff; color: #5a6b80; border-top-color: #d3dbe6; }
+body[data-theme="light"] #settings-dialog { background: #ffffff; color: #1c2735; border-color: #c4d0de; }
+body[data-theme="light"] .settings-tabs { border-bottom-color: #d3dbe6; }
+body[data-theme="light"] .settings-tab.active { color: #1c2735; }
+body[data-theme="light"] #btn-settings-install { background: #1168bd; color: #fff; }

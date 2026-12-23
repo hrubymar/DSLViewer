@@ -188,8 +188,9 @@ function renderFileTree() {
     }
     const isActive = currentFile === file.filePath;
     parts.push(`<button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
-      ${escapeHtml(file.name)}
-      ${file.workspaceName ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
+      ${escapeHtml(file.name)}${file.isFragment ? ' <span class="ws-name">(include)</span>' : ''}
+      ${file.workspaceName && !file.isFragment ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
+      ${file.isFragment && file.includedBy.length ? `<span class="ws-name">zahrnuto v ${escapeHtml(file.includedBy.join(', '))}</span>` : ''}
       ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
     </button>`);
     if (matchingViews.length) {
@@ -268,6 +269,62 @@ $('folder-search').addEventListener('input', renderFileTree);
   }, { passive: false });
 })();
 
+// ------------------------------------------------------------- settings
+const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const choice = localStorage.getItem('theme') || 'system';
+  const effective = choice === 'system' ? (themeMedia.matches ? 'dark' : 'light') : choice;
+  document.body.dataset.theme = effective;
+  document.querySelectorAll('input[name="theme"]').forEach(radio => {
+    radio.checked = radio.value === choice;
+  });
+}
+themeMedia.addEventListener('change', applyTheme);
+document.querySelectorAll('input[name="theme"]').forEach(radio => {
+  radio.addEventListener('change', () => {
+    localStorage.setItem('theme', radio.value);
+    applyTheme();
+  });
+});
+function openSettings(tab) {
+  $('settings-overlay').hidden = false;
+  if (tab) switchSettingsTab(tab);
+}
+function switchSettingsTab(tab) {
+  document.querySelectorAll('.settings-tab').forEach(btn =>
+    btn.classList.toggle('active', btn.dataset.tab === tab));
+  $('settings-general').hidden = tab !== 'general';
+  $('settings-version').hidden = tab !== 'version';
+}
+document.querySelectorAll('.settings-tab').forEach(btn =>
+  btn.addEventListener('click', () => switchSettingsTab(btn.dataset.tab)));
+$('btn-settings').addEventListener('click', () => openSettings('general'));
+$('btn-close-settings').addEventListener('click', () => { $('settings-overlay').hidden = true; });
+$('settings-overlay').addEventListener('click', (e) => {
+  if (e.target === $('settings-overlay')) $('settings-overlay').hidden = true;
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('settings-overlay').hidden = true;
+  if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); openSettings('general'); }
+});
+$('btn-settings-check').addEventListener('click', async () => {
+  $('settings-update-status').textContent = 'Kontroluji aktualizace…';
+  await window.api.checkUpdate();
+});
+$('btn-settings-install').addEventListener('click', async () => {
+  $('btn-settings-install').disabled = true;
+  $('settings-update-status').textContent = 'Stahuji aktualizaci…';
+  try {
+    const result = await window.api.installUpdate();
+    $('settings-update-status').textContent = result.message;
+    $('btn-settings-install').hidden = true;
+  } catch (e) {
+    $('btn-settings-install').disabled = false;
+    $('settings-update-status').textContent = `Aktualizace selhala: ${e.message}`;
+  }
+});
+applyTheme();
+
 // ------------------------------------------------------------- updates
 let updateAvailable = false;
 function showUpdateBanner(text, canInstall) {
@@ -277,6 +334,18 @@ function showUpdateBanner(text, canInstall) {
   $('update-banner').hidden = false;
 }
 window.api.onUpdateStatus((status) => {
+  const versionStatus = $('settings-update-status');
+  if (status.status === 'update-available') {
+    versionStatus.textContent = `Je dostupná nová verze ${status.latestVersion} (máš ${status.currentVersion}).` +
+      (status.asset ? '' : ' ' + (status.message || ''));
+    $('btn-settings-install').hidden = !status.asset;
+    $('btn-settings-install').disabled = false;
+  } else if (status.status === 'up-to-date') {
+    versionStatus.textContent = `Máš nejnovější verzi (${status.currentVersion}).`;
+    $('btn-settings-install').hidden = true;
+  } else if (status.manual || status.status === 'error') {
+    versionStatus.textContent = status.message || 'Kontrola verze selhala.';
+  }
   if (status.status === 'update-available') {
     updateAvailable = true;
     showUpdateBanner(
@@ -290,6 +359,7 @@ window.api.onUpdateStatus((status) => {
 });
 window.api.onUpdateProgress((percent) => {
   $('update-text').textContent = `Stahuji aktualizaci… ${percent} %`;
+  $('settings-update-status').textContent = `Stahuji aktualizaci… ${percent} %`;
 });
 $('btn-update').addEventListener('click', async () => {
   setStatus('Kontroluji aktualizace…');
@@ -340,7 +410,11 @@ function escapeHtml(s) {
 }
 
 (async () => {
-  try { $('version-badge').textContent = 'v' + await window.api.appVersion(); } catch {}
+  try {
+    const version = await window.api.appVersion();
+    $('version-badge').textContent = 'v' + version;
+    $('settings-current-version').textContent = version;
+  } catch {}
   const draft = localStorage.getItem('draft');
   if (draft) {
     editor.value = draft;
