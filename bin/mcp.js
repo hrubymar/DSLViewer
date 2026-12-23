@@ -49,6 +49,7 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', line => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
+  if (!msg || typeof msg !== 'object') return;
   const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
   if (msg.method === 'initialize') {
     reply({ protocolVersion: '2024-11-05', capabilities: { tools: {} },

@@ -261,7 +261,13 @@ ipcMain.handle('install-update', async () => {
   };
   installingUpdate = true;
   const downloadDir = path.join(app.getPath('temp'), 'dslviewer-update');
-  const file = await updater.downloadAsset(pendingUpdate.asset, downloadDir, sendProgress);
+  let file;
+  try {
+    file = await updater.downloadAsset(pendingUpdate.asset, downloadDir, sendProgress);
+  } catch (e) {
+    installingUpdate = false;
+    throw e;
+  }
 
   if (process.platform === 'win32') {
     spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
@@ -280,6 +286,7 @@ ipcMain.handle('install-update', async () => {
   }
   // macOS (.dmg) and Linux without AppImage: open the package for the user.
   await shell.openPath(file);
+  installingUpdate = false;
   return {
     action: 'package-opened',
     message: process.platform === 'darwin'

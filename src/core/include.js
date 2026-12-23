@@ -9,7 +9,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function readInclude(target) {
+function readInclude(target, seen = new Set(), depth = 0) {
+  const real = (() => { try { return fs.realpathSync(target); } catch { return target; } })();
+  if (depth > 32) throw new Error(`!include: příliš hluboké vnoření u ${target}`);
+  if (seen.has(real)) throw new Error(`!include: cyklický include ${target}`);
   const stat = fs.statSync(target); // throws with a clear message if missing
   if (stat.isDirectory()) {
     const fragments = [];
@@ -17,7 +20,7 @@ function readInclude(target) {
       .filter(e => !e.name.startsWith('.'))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      fragments.push(...readInclude(path.join(target, entry.name)));
+      fragments.push(...readInclude(path.join(target, entry.name), new Set([...seen, real]), depth + 1));
     }
     return fragments;
   }

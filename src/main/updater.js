@@ -109,13 +109,21 @@ async function downloadAsset(asset, destinationDir, onProgress, fetchFn) {
   let received = 0;
   let head = Buffer.alloc(0);
   const out = fs.createWriteStream(destination);
+  let streamError = null;
+  out.on('error', (e) => { streamError = e; });
   try {
     for await (const chunk of response.body) {
       received += chunk.length;
       if (received > MAX_BYTES) throw new Error('Instalátor je nečekaně velký, stahování zastaveno.');
       if (head.length < 15) head = Buffer.concat([head, chunk]).subarray(0, 15);
       hash.update(chunk);
-      if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
+      if (streamError) throw streamError;
+      if (!out.write(chunk)) {
+        await new Promise((resolve, reject) => {
+          out.once('drain', resolve);
+          out.once('error', reject);
+        });
+      }
       if (onProgress && total) onProgress(Math.min(100, Math.round(received / total * 100)));
     }
   } catch (e) {

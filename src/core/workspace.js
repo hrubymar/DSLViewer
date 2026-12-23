@@ -36,7 +36,8 @@ function ancestorsOf(byId, element) {
  * mapped onto visible ancestors (e.g. a container relationship shown in a
  * system context view becomes a system relationship).
  */
-function resolveView(workspace, view) {
+function resolveView(workspace, view, _depth = 0) {
+  if (_depth > 16) throw new Error('Cyklický filtered view');
   const byId = indexElements(workspace);
   const elements = workspace.model.elements;
   const rels = workspace.model.relationships;
@@ -131,7 +132,7 @@ function resolveView(workspace, view) {
     case 'filtered': {
       const base = workspace.views.find(v => v.key === view.baseViewKey);
       if (base) {
-        const resolved = resolveView(workspace, base);
+        const resolved = resolveView(workspace, base, _depth + 1);
         boundary = resolved.boundary;
         for (const e of resolved.elements) {
           const hasTag = view.filterTags.some(t => e.tags.includes(t));
@@ -182,7 +183,7 @@ function resolveView(workspace, view) {
     const d = visibleAncestor(r.destinationId);
     if (!s || !d || s === d) continue;
     if (view.exclude.includes(`${r.sourceId}->${r.destinationId}`)) continue;
-    const key = `${s}->${d}|${r.description}|${r.order || ''}`;
+    const key = `${s}->${d}|${r.description}|${r.technology || ''}|${r.order || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     relationships.push({ ...r, sourceId: s, destinationId: d });

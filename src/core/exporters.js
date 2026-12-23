@@ -4,12 +4,16 @@ const { resolveView, toStructurizrJson } = require('./workspace');
 const { renderSvg } = require('./layout');
 
 function safeId(id) { return String(id).replace(/[^A-Za-z0-9_]/g, '_'); }
-function q(s) { return `"${String(s ?? '').replace(/"/g, '\\"')}"`; }
+function q(s) {
+  return `"${String(s ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    .replace(/[\r\n]+/g, ' ')}"`;
+}
+function oneLine(s) { return String(s ?? '').replace(/[\r\n]+/g, ' '); }
 
 function exportMermaid(workspace, view) {
   const { elements, relationships, boundary } = resolveView(workspace, view);
   const direction = view.autoLayout && /lr|rl/.test(view.autoLayout.direction) ? 'LR' : 'TB';
-  const lines = [`flowchart ${direction}`, `  %% ${view.title || view.key}`];
+  const lines = [`flowchart ${direction}`, `  %% ${oneLine(view.title || view.key)}`];
   const nodeLine = (e) => {
     const label = `${e.name}<br/><small>[${e.type}${e.technology ? ': ' + e.technology : ''}]</small>` +
       (e.description ? `<br/><small>${e.description}</small>` : '');

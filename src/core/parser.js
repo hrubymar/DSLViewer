@@ -27,6 +27,7 @@ const ELEMENT_KEYWORDS = {
   container: 'Container',
   component: 'Component',
   element: 'Custom Element',
+  customelement: 'Custom Element',
   deploymentnode: 'Deployment Node',
   infrastructurenode: 'Infrastructure Node',
   containerinstance: 'Container Instance',
@@ -50,6 +51,12 @@ function tokenize(source, constants) {
       const colourContext = prev && prev.type === 'ident' &&
         /^(background|color|stroke|colour)$/i.test(prev.value);
       if (!colourContext) { while (i < source.length && source[i] !== '\n') i++; continue; }
+    }
+    if (/^https?:\/\//i.test(source.slice(i, i + 8))) {
+      let j = i;
+      while (j < source.length && !/[\s{}"]/.test(source[j])) j++;
+      push('ident', source.slice(i, j));
+      i = j; continue;
     }
     if (c === '/' && source[i + 1] === '/') { while (i < source.length && source[i] !== '\n') i++; continue; }
     if (c === '/' && source[i + 1] === '*') {
@@ -206,7 +213,16 @@ class Parser {
       if (typeof this.options.includeResolver === 'function') {
         try {
           const included = this.options.includeResolver(path, d.baseDir);
-          if (included) { this.mergeIncluded(included, context); return; }
+          if (included) {
+            this.includeDepth = (this.includeDepth || 0) + 1;
+            if (this.includeDepth > 32) {
+              this.includeDepth--;
+              this.warn(d.line, `!include ${path}: cyklický nebo příliš hluboký include, přeskočeno`);
+              return;
+            }
+            try { this.mergeIncluded(included, context); } finally { this.includeDepth--; }
+            return;
+          }
         } catch (e) { this.warn(d.line, `!include ${path}: ${e.message}`); return; }
       }
       this.warn(d.line, `!include ${path} nelze načíst (chybí resolver / soubor)`);

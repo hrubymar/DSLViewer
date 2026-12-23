@@ -36,8 +36,9 @@ function exportStaticSite(workspace, outputDir) {
     const html = page(view.title || view.key,
       `<nav><a href="index.html">← ${esc(workspace.name)}</a></nav>
        <h1>${esc(view.title || view.key)}</h1>${svg}`);
-    fs.writeFileSync(path.join(outputDir, `${view.key}.html`), html);
-    written.push(`${view.key}.html`);
+    const safeKey = String(view.key).replace(/[^A-Za-z0-9._-]/g, '_');
+    fs.writeFileSync(path.join(outputDir, `${safeKey}.html`), html);
+    written.push(`${safeKey}.html`);
   }
   return written;
 }

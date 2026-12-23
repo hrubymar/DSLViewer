@@ -13,6 +13,7 @@ const { importDocumentation, importDecisions } = require('./docs');
 const { findComponents } = require('./components');
 
 function parseWorkspaceSource(source, filePath) {
+  if (source.charCodeAt(0) === 0xFEFF) source = source.slice(1);
   const baseDir = filePath ? path.dirname(path.resolve(filePath)) : process.cwd();
   const looksJson = (filePath && filePath.toLowerCase().endsWith('.json')) ||
     source.trimStart().startsWith('{');

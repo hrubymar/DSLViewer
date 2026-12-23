@@ -5,6 +5,10 @@ const { layeredLayout } = require('./autolayout');
 const { themeStyles } = require('./themes');
 const { esc } = require('./text');
 
+function safeColor(value, fallback) {
+  return /^#[0-9a-fA-F]{3,8}$|^[a-zA-Z]+$|^rgba?\([0-9.,\s%]+\)$/.test(String(value).trim())
+    ? String(value).trim() : fallback;
+}
 const NODE_W = 260;
 const NODE_H = 130;
 const GAP_X = 110;
@@ -31,14 +35,14 @@ function styleFor(workspace, element) {
     ? workspace.themes.flatMap(t => themeStyles(t)) : [];
   for (const style of [...themeElementStyles, ...workspace.styles.elements]) {
     if (!element.tags.includes(style.tag)) continue;
-    if (style.background) background = style.background;
-    if (style.color) color = style.color;
+    if (style.background) background = safeColor(style.background, background);
+    if (style.color) color = safeColor(style.color, color);
     if (style.shape) shape = style.shape;
     if (style.width) width = Number(style.width) || width;
     if (style.height) height = Number(style.height) || height;
     if (style.fontSize) fontSize = Number(style.fontSize) || fontSize;
     if (style.border) border = style.border;
-    if (style.stroke) stroke = style.stroke;
+    if (style.stroke) stroke = safeColor(style.stroke, stroke);
   }
   return { background, color, shape, width, height, fontSize, border, stroke };
 }
@@ -47,7 +51,7 @@ function relationshipStyleFor(workspace, rel) {
   let color = '#707070', thickness = 2, dashed = false;
   for (const style of workspace.styles.relationships) {
     if (!rel.tags.includes(style.tag)) continue;
-    if (style.color) color = style.color;
+    if (style.color) color = safeColor(style.color, color);
     if (style.thickness) thickness = Number(style.thickness) || thickness;
     if (style.style) dashed = /dashed/i.test(style.style);
   }

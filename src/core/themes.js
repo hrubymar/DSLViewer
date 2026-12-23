@@ -35,7 +35,7 @@ const THEMES = {
 };
 function themeStyles(name) {
   const key = String(name || '').toLowerCase().replace(/\s+/g, '-');
-  const theme = THEMES[key];
+  const theme = Object.hasOwn(THEMES, key) ? THEMES[key] : null;
   return theme ? theme.elements : [];
 }
 module.exports = { THEMES, themeStyles };

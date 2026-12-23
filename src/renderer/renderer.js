@@ -386,7 +386,11 @@ $('btn-zoom-in').addEventListener('click', () => { zoom = Math.min(zoom * 1.2, 4
 $('btn-zoom-out').addEventListener('click', () => { zoom = Math.max(zoom / 1.2, 0.1); applyZoom(); });
 $('btn-zoom-fit').addEventListener('click', zoomFit);
 
+function confirmDiscard() {
+  return !isDirty || window.confirm('Máš neuložené úpravy. Zahodit je a pokračovat?');
+}
 async function open() {
+  if (!confirmDiscard()) return;
   let file;
   try { file = await window.api.openFile(); }
   catch (e) { setStatus(`<span class="err">Nelze otevřít soubor: ${escapeHtml(e.message)}</span>`); return; }
@@ -563,6 +567,7 @@ async function openFolderFile(filePath, viewKey) {
     renderFileTree();
     return;
   }
+  if (!confirmDiscard()) return;
   try {
     const file = await window.api.readFolderFile(filePath);
     currentFile = file.filePath;
