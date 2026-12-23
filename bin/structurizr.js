@@ -9,15 +9,12 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseDsl } = require('../src/core/parser');
 const { inspectWorkspace } = require('../src/core/workspace');
 const { FORMATS } = require('../src/core/exporters');
-const { createIncludeResolver } = require('../src/core/include');
+const { loadWorkspaceFile } = require('../src/core/load');
 
 function load(file) {
-  const source = fs.readFileSync(file, 'utf8');
-  const baseDir = path.dirname(path.resolve(file));
-  return parseDsl(source, { includeResolver: createIncludeResolver(baseDir) });
+  return loadWorkspaceFile(file);
 }
 
 function argValue(args, name) {

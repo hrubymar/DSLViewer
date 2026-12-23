@@ -7,8 +7,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseDsl } = require('../core/parser');
-const { createIncludeResolver } = require('../core/include');
+const { parseWorkspaceSource } = require('../core/load');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.github', 'target', '__pycache__']);
 const MAX_DEPTH = 6;
@@ -26,7 +25,7 @@ function findDslFiles(root) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) walk(full, depth + 1);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.dsl')) {
+      } else if (entry.isFile() && (entry.name.toLowerCase().endsWith('.dsl') || entry.name.toLowerCase() === 'workspace.json')) {
         found.push(full);
       }
     }
@@ -61,8 +60,7 @@ function scanFolder(root) {
     };
     try {
       const source = fs.readFileSync(filePath, 'utf8');
-      const baseDir = path.dirname(filePath);
-      const workspace = parseDsl(source, { includeResolver: createIncludeResolver(baseDir) });
+      const workspace = parseWorkspaceSource(source, filePath);
       entry.workspaceName = workspace.name;
       entry.views = workspace.views.map(v => ({ key: v.key, title: v.title, type: v.type }));
       entry.elements = workspace.model.elements.length;

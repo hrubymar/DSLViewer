@@ -519,3 +519,31 @@ Nejdřív tedy golden testy nad fixture, teprve potom UI.
   a případně diagramový JS, ne Spring/JSP infrastrukturu.
 - Licence Apache-2.0 přepis umožňuje; hlídat atribuci, označení změn,
   ochranné známky a licence vendored JS/ikon/fontů.
+
+
+---
+
+## 10. Postup přepisu (průběžně aktualizováno)
+
+- **0.1.0–0.4.0**: funkční jádro (parser, renderer, exporty, CLI, Electron UI),
+  automatické aktualizace z GitHub Releases, zoom ovládání v diagramu,
+  načtení celé složky se stromem souborů/pohledů, nastavení (téma
+  světlý/tmavý/podle systému + záložka Verze), `!include` souborů i adresářů
+  s postupným vyhodnocováním `!var`.
+- **0.5.0 — fáze 1–3, první paritní přírůstek**:
+  - Fáze 1 (Core + JSON): import Structurizr JSON (`src/core/json.js`),
+    bohatší JSON export (scope id pohledů, animace, filtered/image/custom
+    pohledy, custom elements, dokumentace) a round-trip test; `.json`
+    workspace se otevírá v aplikaci, CLI i stromu složky (`workspace.json`).
+    Ověřeno na upstream `big-bank-plc.json`: 51 prvků, 42 vztahů, 8 pohledů,
+    round-trip beze ztrát v počtech.
+  - Fáze 2 (DSL parser): default archetypy prvků i vztahů, `!element`
+    (znovuotevření prvku i deployment environment), `!elements` výraz
+    `element.parent==…` s hierarchickými identifikátory, lokální
+    `workspace extends <soubor.dsl|.json>`. Všech 107 upstream `.dsl`
+    fixture se parsuje bez pádu; zbývající varování jsou hlavně vědomě
+    neportované `!script`/`!docs`/`!decisions`/`!plugin` a extends z URL.
+  - Fáze 3 (Exporty): WebSequenceDiagrams (dynamic pohledy), Ilograph YAML,
+    téma JSON, legenda v PlantUML exportu; nové formáty i v UI a CLI.
+- Další kroky podle roadmapy: fáze 4 (import + inspection), 5 (editor
+  Monaco/CodeMirror, auto-reload), 6 (ruční layout diagramů).

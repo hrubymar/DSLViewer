@@ -1,5 +1,5 @@
 'use strict';
-/** Diagram exporters: Mermaid, PlantUML (C4), Graphviz DOT, JSON, DSL. */
+/** Diagram exporters: Mermaid, PlantUML (C4 + legend), DOT, WebSequenceDiagrams, Ilograph, JSON, theme, DSL. */
 const { resolveView, toStructurizrJson } = require('./workspace');
 const { renderSvg } = require('./layout');
 
@@ -74,8 +74,63 @@ function exportPlantUml(workspace, view) {
     if (r.technology) args.push(q(r.technology));
     lines.push(`Rel(${args.join(', ')})`);
   }
-  lines.push('@enduml');
+  lines.push('', 'SHOW_LEGEND()', '@enduml');
   return lines.join('\n') + '\n';
+}
+
+/** WebSequenceDiagrams export for dynamic views (sequence diagram). */
+function exportWebSequenceDiagrams(workspace, view) {
+  const { elements, relationships } = resolveView(workspace, view);
+  const lines = [`title ${view.title || view.key}`, ''];
+  for (const e of elements) {
+    lines.push(`participant ${q(e.name)} as ${safeId(e.id)}`);
+  }
+  lines.push('');
+  const ordered = [...relationships].sort((a, b) =>
+    String(a.order || '').localeCompare(String(b.order || ''), undefined, { numeric: true }));
+  for (const r of ordered) {
+    const label = [r.order ? `${r.order}.` : '', r.description,
+      r.technology ? `[${r.technology}]` : ''].filter(Boolean).join(' ');
+    lines.push(`${safeId(r.sourceId)}->${safeId(r.destinationId)}: ${label}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+/** Ilograph export: whole workspace as YAML. */
+function exportIlograph(workspace) {
+  const yaml = (v) => JSON.stringify(String(v ?? ''));
+  const lines = ['resources:'];
+  const emit = (e, indent) => {
+    lines.push(`${indent}- id: ${yaml(e.id)}`);
+    lines.push(`${indent}  name: ${yaml(e.name)}`);
+    if (e.description) lines.push(`${indent}  description: ${yaml(e.description)}`);
+    const kids = workspace.model.elements.filter(k => k.parentId === e.id);
+    if (kids.length) {
+      lines.push(`${indent}  children:`);
+      kids.forEach(k => emit(k, indent + '    '));
+    }
+  };
+  workspace.model.elements.filter(e => !e.parentId).forEach(e => emit(e, '  '));
+  lines.push('perspectives:');
+  lines.push(`  - name: ${yaml(workspace.name)}`);
+  lines.push('    relations:');
+  for (const r of workspace.model.relationships) {
+    if (r.implied) continue;
+    lines.push(`      - from: ${yaml(r.sourceId)}`);
+    lines.push(`        to: ${yaml(r.destinationId)}`);
+    if (r.description) lines.push(`        label: ${yaml(r.description)}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+/** Theme JSON export: styles as a reusable Structurizr theme. */
+function exportTheme(workspace) {
+  return JSON.stringify({
+    name: workspace.name,
+    description: workspace.description,
+    elements: workspace.styles.elements,
+    relationships: workspace.styles.relationships,
+  }, null, 2) + '\n';
 }
 
 function exportDot(workspace, view) {
@@ -186,9 +241,12 @@ const FORMATS = {
   dot: { ext: 'dot', mime: 'text/plain', perView: true, fn: exportDot },
   svg: { ext: 'svg', mime: 'image/svg+xml', perView: true,
          fn: (ws, view) => renderSvg(ws, view, resolveView(ws, view)) },
+  websequencediagrams: { ext: 'wsd', mime: 'text/plain', perView: true, fn: exportWebSequenceDiagrams },
+  ilograph: { ext: 'yaml', mime: 'text/yaml', perView: false, fn: exportIlograph },
+  theme: { ext: 'json', mime: 'application/json', perView: false, fn: exportTheme },
   json: { ext: 'json', mime: 'application/json', perView: false,
           fn: (ws) => JSON.stringify(toStructurizrJson(ws), null, 2) + '\n' },
   dsl: { ext: 'dsl', mime: 'text/plain', perView: false, fn: exportDsl },
 };
 
-module.exports = { exportMermaid, exportPlantUml, exportDot, exportDsl, FORMATS };
+module.exports = { exportMermaid, exportPlantUml, exportDot, exportDsl, exportWebSequenceDiagrams, exportIlograph, exportTheme, FORMATS };

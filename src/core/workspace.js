@@ -234,6 +234,11 @@ function elementToJson(workspace, element) {
   if (element.url) json.url = element.url;
   if (Object.keys(element.properties).length) json.properties = element.properties;
   if (element.group) json.group = element.group;
+  if (element.perspectives && element.perspectives.length) json.perspectives = element.perspectives;
+  if (element.documentation) json.documentation = element.documentation;
+  if (element.instances !== undefined) json.instances = element.instances;
+  if (element.deploymentGroup) json.deploymentGroup = element.deploymentGroup;
+  if (element.healthChecks) json.healthChecks = element.healthChecks;
   return json;
 }
 function numericId(workspace, id) {
@@ -265,10 +270,11 @@ function toStructurizrJson(workspace) {
     };
   };
 
-  const viewJson = (view) => {
+  const viewJson = (view, index) => {
     const resolved = resolveView(workspace, view);
-    return {
-      key: view.key, title: view.title, description: view.description,
+    const json = {
+      key: view.key, order: view.order !== undefined ? view.order : index + 1,
+      title: view.title, description: view.description,
       elements: resolved.elements.map(e => ({ id: String(e.numericId) })),
       relationships: resolved.relationships.map(r => ({ id: r.id, order: r.order })),
       automaticLayout: view.autoLayout
@@ -276,6 +282,26 @@ function toStructurizrJson(workspace) {
             rankSeparation: view.autoLayout.rankSeparation, nodeSeparation: view.autoLayout.nodeSeparation }
         : undefined,
     };
+    if (view.scopeId) {
+      const scopeField = view.type === 'component' ? 'containerId'
+        : (view.type === 'dynamic' || view.type === 'image' || view.type === 'custom') ? 'elementId'
+        : 'softwareSystemId';
+      json[scopeField] = numericId(workspace, view.scopeId);
+    }
+    if (view.environment) json.environment = view.environment;
+    if (view.animation && view.animation.length) {
+      json.animations = view.animation.map(step => ({
+        elements: step.map(id => numericId(workspace, id)),
+      }));
+    }
+    if (view.type === 'filtered') {
+      json.baseViewKey = view.baseViewKey;
+      json.mode = view.mode;
+      json.tags = view.tags;
+    }
+    if (view.type === 'image' && view.imageSource) json.content = view.imageSource;
+    if (view.properties && Object.keys(view.properties).length) json.properties = view.properties;
+    return json;
   };
   const viewsOf = (type) => workspace.views.filter(v => v.type === type).map(viewJson);
 
@@ -289,10 +315,13 @@ function toStructurizrJson(workspace) {
         ...elementToJson(workspace, s),
         containers: byType('Container', s.id).map(containerJson),
       })),
+      customElements: byType('Custom Element').map(e => elementToJson(workspace, e)),
       deploymentNodes: elements
         .filter(e => e.type === 'Deployment Node' && !e.parentId)
         .map(deploymentNodeJson),
     },
+    properties: workspace.properties || {},
+    documentation: workspace.documentation || undefined,
     views: {
       systemLandscapeViews: viewsOf('systemlandscape'),
       systemContextViews: viewsOf('systemcontext'),
@@ -301,6 +330,8 @@ function toStructurizrJson(workspace) {
       deploymentViews: viewsOf('deployment'),
       dynamicViews: viewsOf('dynamic'),
       filteredViews: viewsOf('filtered'),
+      customViews: viewsOf('custom'),
+      imageViews: viewsOf('image'),
       configuration: {
         styles: {
           elements: workspace.styles.elements,

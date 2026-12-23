@@ -121,6 +121,9 @@ class Parser {
     this.byId = new Map();
     this.archetypes = new Map();
     this.relationshipArchetypes = new Map();
+    this.defaultArchetypes = new Map(); // element type -> archetype
+    this.defaultRelationshipArchetype = null;
+    this.parentStack = [];
     this.environmentAliases = new Map();
     this.nextNumericId = 1;
     this.nextRelationshipId = 1;
@@ -221,6 +224,30 @@ class Parser {
       return;
     }
     if (d.value === '!elements') { this.parseBulkElements(d); return; }
+    if (d.value === '!element') {
+      const ref = this.next().value;
+      const parent = this.parentStack[this.parentStack.length - 1] || null;
+      const element = this.resolveReference(ref, parent);
+      if (!element && this.environmentAliases.has(String(ref).toLowerCase())) {
+        if (this.peek().type === '{') {
+          this.next();
+          this.parseModelBody(null, this.environmentAliases.get(String(ref).toLowerCase()), null);
+          this.expect('}');
+        }
+        return;
+      }
+      if (!element) {
+        this.warn(d.line, `!element ${ref} neodpovídá žádnému prvku`);
+        if (this.peek().type === '{') this.skipBlock();
+        return;
+      }
+      if (this.peek().type === '{') {
+        this.next();
+        this.parseModelBody(element, element.environment, element.group);
+        this.expect('}');
+      }
+      return;
+    }
     if (d.value === '!constant') { this.skipLine(d.line); return; }
     // !script, !docs, !decisions, !plugin, ... : not portable to Node
     this.warn(d.line, `${d.value} není v Node.js verzi podporováno a bylo přeskočeno`);
@@ -297,7 +324,17 @@ class Parser {
     if (this.isIdent('extends')) {
       this.next();
       const src = this.next();
-      this.warn(src.line, `workspace extends ${src.value} není podporováno (jen lokální model)`);
+      if (typeof this.options.extendsResolver === 'function') {
+        try {
+          const parentWorkspace = this.options.extendsResolver(src.value, src.baseDir);
+          if (parentWorkspace) mergeWorkspaces(this.workspace, parentWorkspace, this);
+          else this.warn(src.line, `workspace extends ${src.value} se nepodařilo načíst`);
+        } catch (e) {
+          this.warn(src.line, `workspace extends ${src.value}: ${e.message}`);
+        }
+      } else {
+        this.warn(src.line, `workspace extends ${src.value} nelze načíst (chybí resolver)`);
+      }
     }
     const [name, description] = this.readStrings(2);
     if (name) this.workspace.name = name;
@@ -396,6 +433,8 @@ class Parser {
   }
 
   parseModelBody(parent, env, group) {
+    this.parentStack.push(parent);
+    try {
     while (!this.atEof() && this.peek().type !== '}') {
       const t = this.peek();
       if (t.type === 'directive') { this.parseDirective('model'); continue; }
@@ -466,6 +505,9 @@ class Parser {
       }
       this.next();
     }
+    } finally {
+      this.parentStack.pop();
+    }
   }
 
   parseGroup(parent, env) {
@@ -492,8 +534,24 @@ class Parser {
     if (this.peek().type !== '{') return;
     this.next();
     while (!this.atEof() && this.peek().type !== '}') {
+      // default relationship archetype: -> { ... }
+      if (this.peek().type === 'arrow') {
+        this.next();
+        this.defaultRelationshipArchetype = this.parseArchetypeBody(
+          { name: '->', tags: [], technology: '', description: '', properties: {}, perspectives: [] });
+        continue;
+      }
       const nameTok = this.next();
       if (nameTok.type !== 'ident') continue;
+      // default element archetype: softwareSystem { ... }
+      if (ELEMENT_KEYWORDS[nameTok.value.toLowerCase()] && this.peek().type === '{') {
+        const arch = this.parseArchetypeBody({
+          name: nameTok.value.toLowerCase(), base: nameTok.value.toLowerCase(),
+          tags: [], technology: '', description: '', properties: {}, perspectives: [],
+        });
+        this.defaultArchetypes.set(ELEMENT_KEYWORDS[nameTok.value.toLowerCase()], arch);
+        continue;
+      }
       if (this.peek().type === '=') this.next();
       if (this.peek().type === 'arrow') {
         this.next();
@@ -518,22 +576,40 @@ class Parser {
         base: (baseTok.value || '').toLowerCase(),
         tags: [], technology: '', description: '', properties: {},
       };
-      if (this.peek().type === '{') {
-        this.next();
-        while (!this.atEof() && this.peek().type !== '}') {
-          const t = this.peek();
-          if (this.isIdent('tags') || this.isIdent('tag')) { this.next(); archetype.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
-          if (this.isIdent('technology')) { this.next(); archetype.technology = this.readStrings(1)[0] || ''; continue; }
-          if (this.isIdent('description')) { this.next(); archetype.description = this.readStrings(1)[0] || ''; continue; }
-          if (this.isIdent('properties')) { this.next(); archetype.properties = this.parseProperties(); continue; }
-          if (t.type === 'arrow') { this.warn(t.line, 'Implicitní vztah v archetypu zatím není podporován'); this.skipLine(t.line); continue; }
-          this.next(); this.skipStatement(t.line);
-        }
-        this.expect('}');
-      }
+      archetype.perspectives = [];
+      this.parseArchetypeBody(archetype);
       this.archetypes.set(archetype.name, archetype);
     }
     this.expect('}');
+  }
+
+  parseArchetypeBody(archetype) {
+    if (this.peek().type !== '{') return archetype;
+    this.next();
+    while (!this.atEof() && this.peek().type !== '}') {
+      const t = this.peek();
+      if (this.isIdent('tags') || this.isIdent('tag')) { this.next(); archetype.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
+      if (this.isIdent('technology')) { this.next(); archetype.technology = this.readStrings(1)[0] || ''; continue; }
+      if (this.isIdent('description')) { this.next(); archetype.description = this.readStrings(1)[0] || ''; continue; }
+      if (this.isIdent('properties')) { this.next(); Object.assign(archetype.properties, this.parseProperties()); continue; }
+      if (this.isIdent('perspectives')) {
+        this.next();
+        if (this.peek().type === '{') {
+          this.next();
+          while (!this.atEof() && this.peek().type !== '}') {
+            const name = this.next().value;
+            const [desc, value] = this.readStrings(2);
+            archetype.perspectives.push({ name, description: desc || '', value: value || '' });
+          }
+          this.expect('}');
+        }
+        continue;
+      }
+      if (t.type === 'arrow') { this.warn(t.line, 'Implicitní vztah v archetypu zatím není podporován'); this.skipLine(t.line); continue; }
+      this.next(); this.skipStatement(t.line);
+    }
+    this.expect('}');
+    return archetype;
   }
 
   parseAssignment(parent, env, group) {
@@ -651,8 +727,17 @@ class Parser {
       element.tags.push(type, ...splitTags(args[0]));
       if (args[0]) element.name = this.byId.get(instanceOf)?.name || element.name;
     }
+    const defaultArch = this.defaultArchetypes.get(type);
+    if (defaultArch) {
+      element.tags.push(...defaultArch.tags);
+      if (!element.technology && defaultArch.technology) element.technology = defaultArch.technology;
+      if (!element.description && defaultArch.description) element.description = defaultArch.description;
+      Object.assign(element.properties, defaultArch.properties);
+      element.perspectives.push(...(defaultArch.perspectives || []));
+    }
     if (archetype) {
       element.tags.push(...archetype.tags);
+      element.perspectives.push(...(archetype.perspectives || []));
       if (!element.technology && archetype.technology) element.technology = archetype.technology;
       if (!element.description && archetype.description) element.description = archetype.description;
       Object.assign(element.properties, archetype.properties);
@@ -746,6 +831,20 @@ class Parser {
     rel.tags = [...new Set(rel.tags)];
     this.workspace.model.relationships.push(rel);
     return rel;
+  }
+
+  /** Resolve an element reference relative to the enclosing element. */
+  resolveReference(ref, parent) {
+    if (!ref) return null;
+    if (this.byId.has(ref)) return this.byId.get(ref);
+    let scope = parent;
+    while (scope) {
+      const candidate = `${scope.id}.${ref}`;
+      if (this.byId.has(candidate)) return this.byId.get(candidate);
+      scope = scope.parentId ? this.byId.get(scope.parentId) : null;
+    }
+    const matches = this.workspace.model.elements.filter(e => e.id.endsWith('.' + ref));
+    return matches.length === 1 ? matches[0] : null;
   }
 
   /** Hierarchical DSL allows local references (d -> a inside b.c). */
@@ -920,7 +1019,9 @@ class Parser {
       if (kw === 'include' || kw === 'exclude') {
         this.next();
         const items = [];
-        while (this.peek().line === t.line && this.peek().type !== '}' && !this.atEof()) {
+        while (this.peek().line === t.line && this.peek().type !== '}' && !this.atEof() &&
+               !(this.peek().type === 'ident' &&
+                 ['autolayout', 'title', 'description', 'animation', 'properties'].includes(this.peek().value.toLowerCase()))) {
           const item = this.next();
           if (item.type === 'arrow') {
             const prev = items.pop();
@@ -1023,7 +1124,7 @@ function matchesExpression(element, expr, byId) {
   const m = String(expr).match(/^element\.(\w+)==(.+)$/);
   if (m) {
     const [, field, value] = m;
-    if (field === 'parent') return element.parentId === value;
+    if (field === 'parent') return element.parentId === value || (element.parentId || '').endsWith('.' + value);
     if (field === 'tag') return element.tags.includes(value);
     if (field === 'type') return element.type.replace(/ /g, '') === value;
     if (field === 'technology') return element.technology === value;
@@ -1056,4 +1157,32 @@ function parseDsl(source, options = {}) {
   return new Parser(String(source ?? ''), options).parse();
 }
 
-module.exports = { parseDsl, Parser, ELEMENT_KEYWORDS };
+/** Merge a parent workspace (workspace extends) under the child being parsed. */
+function mergeWorkspaces(target, parent, parser) {
+  if (!target.name || target.name === 'Untitled workspace') target.name = parent.name;
+  if (!target.description) target.description = parent.description;
+  const existingIds = new Set(target.model.elements.map(e => e.id));
+  for (const element of parent.model.elements) {
+    if (existingIds.has(element.id)) continue;
+    const copy = { ...element, numericId: parser ? parser.nextNumericId++ : element.numericId };
+    target.model.elements.push(copy);
+    if (parser) parser.byId.set(copy.id, copy);
+  }
+  const relKey = r => [r.sourceId, r.destinationId, r.description, r.technology].join('|');
+  const existingRels = new Set(target.model.relationships.map(relKey));
+  for (const rel of parent.model.relationships) {
+    if (existingRels.has(relKey(rel))) continue;
+    target.model.relationships.push({ ...rel, id: parser ? String(parser.nextRelationshipId++) : rel.id });
+  }
+  for (const env of parent.model.deploymentEnvironments || []) {
+    if (!target.model.deploymentEnvironments.includes(env)) target.model.deploymentEnvironments.push(env);
+  }
+  const viewKeys = new Set(target.views.map(v => v.key));
+  for (const view of parent.views) if (!viewKeys.has(view.key)) target.views.push(view);
+  target.styles.elements.push(...parent.styles.elements);
+  target.styles.relationships.push(...parent.styles.relationships);
+  target.themes.push(...parent.themes);
+  Object.assign(target.properties, parent.properties);
+}
+
+module.exports = { parseDsl, Parser, ELEMENT_KEYWORDS, mergeWorkspaces };

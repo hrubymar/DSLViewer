@@ -83,6 +83,11 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   model soubor lze zahrnout opakovaně s jinou hodnotou proměnné. Ve stromu
   složky jsou include fragmenty označené a pohledy zahrnujícího souboru
   počítají i s prvky z includů.
+- **Fáze 1–3 z analýzy** (0.5.0): import Structurizr JSON a JSON round-trip
+  (`.json` workspace v aplikaci, CLI i složce), default archetypy,
+  `!element`, lokální `workspace extends`, exporty WebSequenceDiagrams,
+  Ilograph a téma JSON, legenda v PlantUML. Postup je v `docs/ANALYSIS.md`
+  kapitola 10.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor

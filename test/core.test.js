@@ -126,3 +126,92 @@ test('unsupported constructs become warnings, not crashes', () => {
   assert.strictEqual(ws.model.elements.length, 1);
   assert.ok(ws.warnings.some(w => /!script/.test(w.message)));
 });
+
+test('phase 1: Structurizr JSON import and round-trip', () => {
+  const { fromStructurizrJson } = require('../src/core/json');
+  const { toStructurizrJson } = require('../src/core/workspace');
+  const ws = parseDsl(`workspace "W" "D" {
+    model {
+      user = person "User" "Desc"
+      sys = softwareSystem "System" "Desc" {
+        app = container "App" "Desc" "Node.js"
+        db = container "DB" "Desc" "PostgreSQL" "Database"
+      }
+      user -> app "Uses" "HTTPS"
+      app -> db "Reads/writes" "SQL"
+    }
+    views {
+      systemContext sys "Context" { include * autoLayout }
+      container sys "Containers" { include * }
+      dynamic sys "Flow" { user -> app "Uses" app -> db "Queries" }
+      styles { element "Database" { shape cylinder } }
+    }
+  }`);
+  const json = toStructurizrJson(ws);
+  assert.strictEqual(json.views.systemContextViews[0].softwareSystemId, '2');
+  assert.ok(json.views.systemContextViews[0].automaticLayout);
+  const back = fromStructurizrJson(json);
+  assert.strictEqual(back.model.elements.length, ws.model.elements.length);
+  assert.strictEqual(back.model.relationships.length, ws.model.relationships.length);
+  assert.deepStrictEqual(back.views.map(v => v.key), ['Context', 'Containers', 'Flow']);
+  assert.strictEqual(back.styles.elements[0].tag, 'Database');
+  const again = fromStructurizrJson(toStructurizrJson(back));
+  assert.strictEqual(again.model.elements.length, ws.model.elements.length);
+});
+
+test('phase 2: default archetypes, !element and bulk parent expression', () => {
+  const ws = parseDsl(`workspace {
+    model {
+      archetypes {
+        softwareSystem {
+          description "Default Description"
+          tag "Default Tag"
+        }
+      }
+      !identifiers hierarchical
+      a = softwareSystem "A" {
+        b = container "B" {
+          c = component "C"
+        }
+        !elements "element.parent==b" {
+          tags "Bulk"
+        }
+      }
+      !element a.b.c {
+        properties { "Name" "Value" }
+      }
+    }
+  }`);
+  const a = ws.model.elements.find(e => e.id === 'a');
+  assert.strictEqual(a.description, 'Default Description');
+  assert.ok(a.tags.includes('Default Tag'));
+  const c = ws.model.elements.find(e => e.id === 'a.b.c');
+  assert.strictEqual(c.properties.Name, 'Value');
+  assert.ok(c.tags.includes('Bulk'));
+});
+
+test('phase 3: websequencediagrams, ilograph and theme exporters', () => {
+  const { exportWebSequenceDiagrams, exportIlograph, exportTheme, exportPlantUml } =
+    require('../src/core/exporters');
+  const ws = parseDsl(`workspace "W" {
+    model {
+      user = person "User" "Desc"
+      sys = softwareSystem "System" "Desc"
+      user -> sys "Uses" "HTTPS"
+    }
+    views {
+      systemContext sys "Context" { include * }
+      dynamic sys "Flow" { user -> sys "Uses" }
+      styles { element "Person" { shape person } }
+    }
+  }`);
+  const dynamic = ws.views.find(v => v.type === 'dynamic');
+  const wsd = exportWebSequenceDiagrams(ws, dynamic);
+  assert.match(wsd, /participant "User" as user/);
+  assert.match(wsd, /user->sys: 1\. Uses/);
+  const ilograph = exportIlograph(ws);
+  assert.match(ilograph, /resources:/);
+  assert.match(ilograph, /from: "user"/);
+  assert.strictEqual(JSON.parse(exportTheme(ws)).elements[0].tag, 'Person');
+  assert.match(exportPlantUml(ws, ws.views[0]), /SHOW_LEGEND\(\)/);
+});
