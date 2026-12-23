@@ -463,3 +463,4 @@ button.status-item:hover { background: var(--bg-hover); color: var(--fg); }
 
 main:has(#welcome:not([hidden])) #zoom-controls,
 main:has(#welcome:not([hidden])) #minimap { display: none; }
+.tree-scanned-note { font-size: 11px; opacity: .75; padding: 2px 6px; font-style: italic; }

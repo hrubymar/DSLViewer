@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const updater = require('./updater');
 const { scanFolder, isInsideFolder } = require('./folder');
 const { parseWorkspaceSource } = require('../core/load');
+const { scanDslSource } = require('../core/scan');
 const fs = require('node:fs');
 const path = require('node:path');
 const { resolveView, inspectWorkspace } = require('../core/workspace');
@@ -12,7 +13,7 @@ const { FORMATS } = require('../core/exporters');
 
 let mainWindow = null;
 
-async function summarize(workspace, manualLayouts, onlyViewKey) {
+async function summarize(workspace, manualLayouts, onlyViewKey, source) {
   // A file without views still deserves a diagram: synthesize one with
   // all elements and dashed parent (containment) links.
   if (!workspace.views.length && workspace.model.elements.length) {
@@ -35,12 +36,22 @@ async function summarize(workspace, manualLayouts, onlyViewKey) {
     documentation: workspace.documentation || null,
     // Render only the requested view (or the first): rendering every
     // view of a large workspace on each parse froze the UI.
-    model: {
-      elements: workspace.model.elements.map(e => ({ id: e.id, name: e.name, type: e.type, parentId: e.parentId })),
-      relationships: workspace.model.relationships.map(r => ({
+    model: (() => {
+      const elements = workspace.model.elements.map(e => ({ id: e.id, name: e.name, type: e.type, parentId: e.parentId }));
+      const relationships = workspace.model.relationships.map(r => ({
         id: r.id, sourceId: r.sourceId, destinationId: r.destinationId, description: r.description,
-      })),
-    },
+      }));
+      // Validator found nothing (fragment / unparsable file): fall back
+      // to a textual scan so the panel still shows what is in the file.
+      if (!elements.length && source) {
+        const scanned = scanDslSource(source);
+        if (scanned.elements.length || scanned.relationships.length) {
+          return { elements: scanned.elements, relationships: scanned.relationships,
+            scannedViews: scanned.views, includes: scanned.includes, scanned: true };
+        }
+      }
+      return { elements, relationships };
+    })(),
     views: await Promise.all(workspace.views.map(async (view, index) => {
       let memberElements = [], memberRelationships = [];
       try {
@@ -136,9 +147,11 @@ function createWindow() {
 
 ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyViewKey) => {
   try {
-    return { ok: true, result: await summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey) };
+    return { ok: true, result: await summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey, source) };
   } catch (e) {
-    return { ok: false, error: e.message };
+    let scanned = null;
+    try { scanned = scanDslSource(source); } catch {}
+    return { ok: false, error: e.message, scanned };
   }
 });
 

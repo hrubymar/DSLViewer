@@ -503,7 +503,7 @@ async function parse() {
   const seq = ++parseSeq;
   renderGutter();
   updateHighlight();
-  const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
+  const { ok, result, error, scanned } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
   if (seq !== parseSeq) return; // a newer parse superseded this one
   if (!ok) {
     setLineDiagnostics([], error);
@@ -512,6 +512,11 @@ async function parse() {
     problemsItems = [{ severity: 'error', message: String(error),
       line: m ? Number(m[1] || m[2]) : null }];
     renderProblems();
+    if (scanned && (scanned.elements.length || scanned.relationships.length)) {
+      currentModel = { elements: scanned.elements, relationships: scanned.relationships,
+        scannedViews: scanned.views, includes: scanned.includes, scanned: true };
+      renderFileTree();
+    }
     return;
   }
   setLineDiagnostics(result.warnings, null);
@@ -792,14 +797,16 @@ function renderModelSections(file, matchingViews, query) {
   const rels = limited('relationships', relationships, r =>
     `<button class="tree-item${hl.relationships.has(r.id) ? ' hl-related' : ''}"
        data-relationship="${escapeHtml(r.id)}">${escapeHtml(nameOf(r.sourceId))} → ${escapeHtml(nameOf(r.destinationId))}${r.description ? ` <span class="ws-name">${escapeHtml(r.description)}</span>` : ''}</button>`);
-  const views = limited('views', matchingViews, v =>
+  const panelViews = matchingViews.length ? matchingViews : (currentModel.scannedViews || []);
+  const views = limited('views', panelViews, v =>
     `<button class="tree-item tree-view${currentViewKey === v.key ? ' active' : ''}${hl.views.has(v.key) ? ' hl-related' : ''}"
        data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
        data-panel-view="${escapeHtml(v.key)}" title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`);
   return '<div class="tree-sections">'
+    + (currentModel.scanned ? '<div class="tree-scanned-note">Nalezeno textovým skenem (validátor: 0 objektů)</div>' : '')
     + section('objects', 'Objekty', elements.length, currentModel.elements.length, objects)
     + section('relationships', 'Vazby', relationships.length, currentModel.relationships.length, rels)
-    + section('views', 'Pohledy', matchingViews.length, currentViews.length, views)
+    + section('views', 'Pohledy', panelViews.length, Math.max(currentViews.length, panelViews.length), views)
     + '</div>';
 }
 
