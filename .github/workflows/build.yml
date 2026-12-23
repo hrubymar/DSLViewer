@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -26,3 +29,24 @@ jobs:
           name: DSLViewer-${{ matrix.os }}
           path: dist/*
           if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub Release for the current version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists, uploading assets"
+            gh release upload "v$VERSION" artifacts/* --clobber
+          else
+            gh release create "v$VERSION" artifacts/* --title "DSLViewer $VERSION" --generate-notes
+          fi
