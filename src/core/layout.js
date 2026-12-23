@@ -158,6 +158,7 @@ async function elkLayoutView(workspace, resolved, view) {
   // DSL separations are in 300dpi units, default 300 (like upstream).
   const rankSep = Math.min(240, Math.max(70, ((auto.rankSeparation ?? 300) / 300) * 120));
   const nodeSep = Math.min(180, Math.max(40, ((auto.nodeSeparation ?? 300) / 300) * 75));
+  const edgeSep = Math.min(120, Math.max(8, ((auto.edgeSeparation ?? 300) / 300) * 18));
   const nodeOf = (e) => {
     const st = styleFor(workspace, e);
     return { id: e.id, width: st.width, height: st.height };
@@ -201,9 +202,9 @@ async function elkLayoutView(workspace, resolved, view) {
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
       'elk.spacing.nodeNode': String(nodeSep),
       'elk.layered.spacing.nodeNodeBetweenLayers': String(rankSep),
-      'elk.spacing.edgeEdge': '18',
+      'elk.spacing.edgeEdge': String(edgeSep),
       'elk.spacing.edgeNode': '26',
-      'elk.layered.spacing.edgeEdgeBetweenLayers': '18',
+      'elk.layered.spacing.edgeEdgeBetweenLayers': String(edgeSep),
       'elk.layered.spacing.edgeNodeBetweenLayers': '26',
       'elk.spacing.labelLabel': '8',
       'elk.spacing.labelNode': '10',
@@ -599,7 +600,48 @@ function trimForArrow(points, trim = 9) {
   return pts;
 }
 
+/** Image views have no model elements; render their content instead
+ *  of an empty diagram: an embedded <image> for URL/data-URI content,
+ *  otherwise the diagram source (PlantUML/Mermaid/Kroki) as text. */
+function renderImageSvg(view) {
+  const title = view.title || view.key || '';
+  const content = String(view.contentLight || view.content ||
+    view.imageSource || '');
+  const isImageRef = /^(data:image\/|https?:\/\/|\/|\.|[\w-]+\.(png|jpe?g|gif|svg|webp)([?#].*)?$)/i
+    .test(content.trim()) && !content.includes('\n');
+  const width = 1000;
+  let body;
+  let height;
+  if (isImageRef) {
+    height = 700;
+    body = `<image href="${esc(content.trim())}" x="24" y="64" ` +
+      `width="${width - 48}" height="${height - 88}" preserveAspectRatio="xMidYMid meet"/>`;
+  } else if (content.trim()) {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    height = Math.max(200, 88 + lines.length * 18);
+    body = lines.map((line, i) =>
+      `<text x="24" y="${88 + i * 18}" font-family="monospace" ` +
+      `font-size="13" fill="#222" xml:space="preserve">${esc(line) || ' '}</text>`
+    ).join('\n');
+  } else {
+    height = 200;
+    body = '<text x="24" y="100" font-size="14" fill="#666">' +
+      '(image view bez obsahu)</text>';
+  }
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" ` +
+      `width="${width}" height="${height}" font-family="Segoe UI, Arial, sans-serif">`,
+    `<rect x="0" y="0" width="${width}" height="${height}" fill="#ffffff"/>`,
+    `<text x="24" y="36" font-size="20" font-weight="700" fill="#222">${esc(title)}</text>`,
+    view.description
+      ? `<text x="24" y="58" font-size="12" fill="#666">${esc(view.description)}</text>` : '',
+    body,
+    '</svg>',
+  ].filter(Boolean).join('\n');
+}
+
 async function renderSvg(workspace, view, resolved, manualPositions) {
+  if (view && view.type === 'image') return renderImageSvg(view);
   const layout = await layoutView(workspace, resolved, view, manualPositions);
   const { positions, boundaryBox, boxes } = layout;
   const edgeRoutes = layout.edgeRoutes || new Map();
@@ -745,4 +787,4 @@ async function renderSvg(workspace, view, resolved, manualPositions) {
   return parts.join('\n');
 }
 
-module.exports = { layoutView, renderSvg, styleFor, relationshipStyleFor, labelMetrics, NODE_W, NODE_H };
+module.exports = { layoutView, renderSvg, renderImageSvg, styleFor, relationshipStyleFor, labelMetrics, NODE_W, NODE_H };

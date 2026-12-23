@@ -94,10 +94,11 @@ function importDecisions(target, type, excludes) {
     .filter(f => /^\d+/.test(path.basename(f)) || /adr/i.test(path.basename(f)))
     .map((filePath, index) => {
       const content = fs.readFileSync(filePath, 'utf8');
-      const statusMatch = content.match(/^#{1,3}\s*Status\s*\n+\s*([A-Za-z][\w ]*)/im) ||
-        content.match(/^={1,3}\s*Status\s*\n+\s*([A-Za-z][\w ]*)/im) ||
-        content.match(/\*\*Status\*\*[: ]+([A-Za-z][\w ]*)/i) ||
-        content.match(/^status:\s*"?([\w ]+)"?/im);
+      // keep the whole status line, e.g. "Superseded by ADR-0002"
+      const statusMatch = content.match(/^#{1,3}\s*Status\s*\n+\s*([^\n\r]+)/im) ||
+        content.match(/^={1,3}\s*Status\s*\n+\s*([^\n\r]+)/im) ||
+        content.match(/\*\*Status\*\*[: ]+([^\n\r]+)/i) ||
+        content.match(/^status:\s*"?([^"\n\r]+)"?/im);
       const dateMatch = content.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
       return {
         id: String(orderOf(filePath, index + 1)),

@@ -220,3 +220,7 @@ a plný text licence jsou v [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). P�
 Tenhle přepis je odvozené dílo; změny oproti originálu jsou popsané výše
 a v analýze. Název Structurizr je ochranná známka původního autora —
 pro veřejné vydání by bylo potřeba vlastní jméno.
+
+## 0.28.0
+
+Second-audit fix batch: cyclic `!include`/extends guards, perspective blocks, deployment include expansion, expression tokenizer, JSON `environment`/scope/order fidelity, API `success:false`, layout-merge correctness, HTML-injection and folder-scan include confinement, watcher/cache invalidation on included files, cross-highlight performance, `.dsl` file association (argv/open-file/single-instance), atomic saves, update-flow hardening. 86 tests; parity 107/107 fixtures, 82 warning-free.

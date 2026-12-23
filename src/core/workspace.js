@@ -151,6 +151,28 @@ function evaluateExpression(workspace, expr, options = {}) {
       return out;
     }
     let m;
+    if (e.startsWith('->') || e.endsWith('->')) {
+      const afferent = e.startsWith('->');
+      const efferent = e.endsWith('->') && e.length > 2;
+      let ref = e;
+      if (afferent) ref = ref.slice(2);
+      if (efferent) ref = ref.slice(0, -2);
+      ref = ref.trim();
+      const targets = /^(element|relationship)\./i.test(ref) || ref.includes('==')
+        ? [...leaf(ref).elements].map(id => indexElements(workspace).get(id)).filter(Boolean)
+        : elementsForIdentifier(ref);
+      addElements(targets);
+      const targetIds = new Set(targets.map(t => t.id));
+      for (const r of rels) {
+        if (afferent && targetIds.has(r.destinationId)) {
+          const s = indexElements(workspace).get(r.sourceId); if (s) out.elements.add(s.id);
+        }
+        if (efferent && targetIds.has(r.sourceId)) {
+          const d = indexElements(workspace).get(r.destinationId); if (d) out.elements.add(d.id);
+        }
+      }
+      return out;
+    }
     if ((m = e.match(/^element\.tag(!=|==)(.+)$/i))) {
       const tags = m[2].split(',').map(s => s.trim()).filter(Boolean);
       addElements(elements.filter(el => el.type !== 'Group' &&
@@ -187,8 +209,10 @@ function evaluateExpression(workspace, expr, options = {}) {
       return out;
     }
     if ((m = e.match(/^element\.group==(.+)$/i))) {
-      addElements(groupMembers(workspace, m[1].trim()) ||
-        elements.filter(el => el.group === m[1].trim()));
+      // upstream: exact group name only, subgroups do not leak in
+      // (including a group by identifier still expands to subgroups)
+      const groupName = m[1].trim();
+      addElements(elements.filter(el => el.type !== 'Group' && el.group === groupName));
       return out;
     }
     if ((m = e.match(/^element\.properties\[(.+)\]==(.*)$/i))) {
@@ -204,28 +228,6 @@ function evaluateExpression(workspace, expr, options = {}) {
       const ids = inner.elements.size ? inner.elements
         : new Set(elementsForIdentifier(m[2].trim()).map(el => el.id));
       addRels(rels.filter(r => ids.has(m[1].toLowerCase() === 'source' ? r.sourceId : r.destinationId)));
-      return out;
-    }
-    if (e.startsWith('->') || e.endsWith('->')) {
-      const afferent = e.startsWith('->');
-      const efferent = e.endsWith('->') && e.length > 2;
-      let ref = e;
-      if (afferent) ref = ref.slice(2);
-      if (efferent) ref = ref.slice(0, -2);
-      ref = ref.trim();
-      const targets = /^(element|relationship)\./i.test(ref) || ref.includes('==')
-        ? [...leaf(ref).elements].map(id => indexElements(workspace).get(id)).filter(Boolean)
-        : elementsForIdentifier(ref);
-      addElements(targets);
-      const targetIds = new Set(targets.map(t => t.id));
-      for (const r of rels) {
-        if (afferent && targetIds.has(r.destinationId)) {
-          const s = indexElements(workspace).get(r.sourceId); if (s) out.elements.add(s.id);
-        }
-        if (efferent && targetIds.has(r.sourceId)) {
-          const d = indexElements(workspace).get(r.destinationId); if (d) out.elements.add(d.id);
-        }
-      }
       return out;
     }
     if (e.includes('->')) {
@@ -263,9 +265,11 @@ function isExpression(item) {
     item.includes('&&') || item.includes('||') || item.endsWith('.*');
 }
 
-const GENERATED_KEY_RE = /^(SystemLandscape|SystemContext|Container|Component|Deployment|Dynamic|Filtered|Custom|Image)-\d{3}$/;
 function isGeneratedViewKey(view) {
-  return !!(view && (view.generatedKey || GENERATED_KEY_RE.test(view.key || '')));
+  // upstream View.isGeneratedKey() is a flag set when the key was
+  // auto-generated; a manually written key like "Container-001" is not
+  // a generated key
+  return !!(view && view.generatedKey);
 }
 
 /**
@@ -319,6 +323,8 @@ function resolveView(workspace, view, _depth = 0) {
         return true;
     }
   };
+  const descendantsOf = (el) => elements.filter(e =>
+    ancestorsOf(byId, e).some(a => a.id === el.id));
   const add = (idOrEl, force = false) => {
     const el = typeof idOrEl === 'string' ? byId.get(idOrEl) : idOrEl;
     if (!el) return false;
@@ -326,13 +332,74 @@ function resolveView(workspace, view, _depth = 0) {
       (groupMembers(workspace, el.name) || []).forEach(m => add(m, force));
       return true;
     }
+    if (view.type === 'deployment' && !force) {
+      // include <software system|container> expands to its instances,
+      // include <deployment node> expands to everything inside it
+      if (el.type === 'Software System' || el.type === 'Container') {
+        const instances = elements.filter(e => e.instanceOf === el.id &&
+          e.type.endsWith('Instance'));
+        return instances.map(inst => add(inst)).some(Boolean);
+      }
+      if (el.type === 'Deployment Node') {
+        if (!permitted(el)) return false;
+        visible.add(el.id);
+        ancestorsOf(byId, el).forEach(a => {
+          if (a.type === 'Deployment Node') visible.add(a.id);
+        });
+        descendantsOf(el).forEach(child => add(child));
+        return true;
+      }
+    }
     if (!force && !permitted(el)) return false;
     if (visible.has(el.id)) return true;
+    if (!force) {
+      if (view.type === 'deployment') {
+        // a software system instance and container instances of the same
+        // system are parent/child: never both (upstream check)
+        const conflict = [...visible].map(id => byId.get(id)).filter(Boolean)
+          .some(other => {
+            if (el.type === 'Software System Instance' &&
+                other.type === 'Container Instance') {
+              const container = byId.get(other.instanceOf);
+              return container && container.parentId === el.instanceOf;
+            }
+            if (el.type === 'Container Instance' &&
+                other.type === 'Software System Instance') {
+              const container = byId.get(el.instanceOf);
+              return container && container.parentId === other.instanceOf;
+            }
+            return false;
+          });
+        if (conflict) return false;
+      } else if (['systemlandscape', 'systemcontext', 'container',
+                  'component', 'custom'].includes(view.type)) {
+        // parent and child must not both be in a static view
+        if (ancestorsOf(byId, el).some(a => visible.has(a.id))) return false;
+        if (elements.some(e => visible.has(e.id) &&
+            ancestorsOf(byId, e).some(a => a.id === el.id))) return false;
+      }
+    }
     visible.add(el.id);
     if (view.type === 'deployment') {
       ancestorsOf(byId, el).forEach(a => { if (a.type === 'Deployment Node') visible.add(a.id); });
     }
     return true;
+  };
+  const remove = (el) => {
+    if (!el) return;
+    if (view.type === 'deployment') {
+      if (el.type === 'Software System' || el.type === 'Container') {
+        elements.filter(e => e.instanceOf === el.id && e.type.endsWith('Instance'))
+          .forEach(inst => visible.delete(inst.id));
+        return;
+      }
+      if (el.type === 'Deployment Node') {
+        visible.delete(el.id);
+        descendantsOf(el).forEach(child => visible.delete(child.id));
+        return;
+      }
+    }
+    visible.delete(el.id);
   };
   const neighbours = (ids, types) => {
     const out = new Set();
@@ -446,8 +513,13 @@ function resolveView(workspace, view, _depth = 0) {
           if (kidIds.has(el.id)) continue;
           if (['Person', 'Software System', 'Custom Element'].includes(el.type)) add(el);
           else if (view.type === 'container' && el.type === 'Container' && el.parentId) add(el.parentId);
-          else if (view.type === 'component' && el.type === 'Container') add(el);
-          else if (view.type === 'component' && el.type === 'Component' && el.parentId) add(el.parentId);
+          // component view: only sibling containers (same software system
+          // as the scope), never a foreign system's container
+          else if (view.type === 'component' && el.type === 'Container' &&
+                   scope && el.parentId === scope.parentId) add(el);
+          else if (view.type === 'component' && el.type === 'Component' && el.parentId &&
+                   scope && byId.get(el.parentId) &&
+                   byId.get(el.parentId).parentId === scope.parentId) add(el.parentId);
         }
         // containers of the same system connected to scoped components
         if (view.type === 'component' && scope && scope.parentId) {
@@ -463,7 +535,8 @@ function resolveView(workspace, view, _depth = 0) {
         break;
       case 'deployment': {
         const inEnv = elements.filter(e => permitted(e) &&
-          ['Infrastructure Node', 'Container Instance', 'Software System Instance', 'Custom Element']
+          ['Deployment Node', 'Infrastructure Node', 'Container Instance',
+           'Software System Instance', 'Custom Element']
             .includes(e.type) &&
           (!view.environment || (e.environment &&
             e.environment.toLowerCase() === String(view.environment).toLowerCase()) ||
@@ -495,6 +568,9 @@ function resolveView(workspace, view, _depth = 0) {
     evaluated.relationships.forEach(id => excludedRelIds.add(id));
     evaluated.elements.forEach(id => {
       if (view.type === 'systemcontext' && scope && id === scope.id) return;
+      // exclude <deployment node> removes its instances too, exclude
+      // <system|container> removes their instances (upstream remove)
+      remove(byId.get(id) || resolveElementId(workspace, id));
       visible.delete(id);
     });
     // plain identifier that is also a relationship identifier
@@ -554,28 +630,94 @@ function inspectWorkspace(workspace, lang) {
   collectProps((workspace.configuration || {}).properties);
   if (String(props['structurizr.inspection']).toLowerCase() === 'false') return [];
   const violations = [];
-  let ignoreCount = 0;
   const byId = indexElements(workspace);
-  const severityFor = (type, fallback, extraProps) => {
-    const all = { ...props };
-    for (const obj of extraProps || []) {
-      for (const [k, v] of Object.entries(obj || {})) all[k.toLowerCase()] = v;
-    }
+  // Upstream PropertyBasedSeverityStrategy: property holders are searched
+  // most-specific first (element, parent, grandparent, model, workspace;
+  // relationship, linked relationship, source, source parent, model,
+  // workspace; view/style, view configuration, workspace), and within a
+  // holder the specific type beats wildcards. So an element-level
+  // wildcard beats a workspace-level specific property.
+  const workspaceProps = workspace.properties || {};
+  const modelProps = (workspace.model || {}).properties || {};
+  const viewSetProps = {
+    ...(workspace.viewProperties || {}),
+    ...((workspace.configuration || {}).properties || {}),
+  };
+  const lowerProps = (obj) => {
+    const out = {};
+    for (const [k, v] of Object.entries(obj || {})) out[k.toLowerCase()] = v;
+    return out;
+  };
+  const candidateKeys = (type) => {
     const parts = type.toLowerCase().split('.');
     const candidates = ['structurizr.inspection.' + parts.join('.')];
     for (let n = parts.length - 1; n >= 1; n--) {
       candidates.push('structurizr.inspection.' + parts.slice(0, n).join('.') + '.*');
     }
     candidates.push('structurizr.inspection.*');
-    for (const key of candidates) {
-      const value = String(all[key] || '').toLowerCase();
-      if (['error', 'warning', 'info', 'ignore'].includes(value)) return value;
-    }
-    return fallback;
+    // relationship[source->destination] types only match the specific
+    // type and its own wildcard (upstream truncates the rest)
+    if (type.includes('.relationship[')) return candidates.slice(0, 2);
+    return candidates;
   };
-  const push = (severity, message, elementId, type, extraProps) => {
-    const finalSeverity = type ? severityFor(type, severity, extraProps) : severity;
-    if (finalSeverity === 'ignore') { ignoreCount++; return; }
+  const severityFromHolders = (type, holders) => {
+    const candidates = candidateKeys(type);
+    for (const holder of [...(holders || [])].reverse()) {
+      if (!holder) continue;
+      const all = lowerProps(holder);
+      for (const key of candidates) {
+        const value = String(all[key] || '').toLowerCase();
+        if (['error', 'warning', 'info', 'ignore'].includes(value)) return value;
+      }
+    }
+    return null;
+  };
+  const REL_TYPE_NAMES = {
+    'Person': 'person', 'Software System': 'softwaresystem',
+    'Container': 'container', 'Component': 'component',
+    'Custom Element': 'customelement', 'Deployment Node': 'deploymentnode',
+    'Infrastructure Node': 'infrastructurenode',
+    'Container Instance': 'containerinstance',
+    'Software System Instance': 'softwaresysteminstance',
+  };
+  const severityFor = (type, fallback, holders, relationship) => {
+    if (relationship && type.includes('.relationship.')) {
+      const source = byId.get(relationship.sourceId);
+      const destination = byId.get(relationship.destinationId);
+      if (source && destination &&
+          REL_TYPE_NAMES[source.type] && REL_TYPE_NAMES[destination.type]) {
+        const specific = type.replace('.relationship.',
+          `.relationship[${REL_TYPE_NAMES[source.type]}->${REL_TYPE_NAMES[destination.type]}].`);
+        const severity = severityFromHolders(specific, holders);
+        if (severity) return severity;
+      }
+    }
+    return severityFromHolders(type, holders) || fallback;
+  };
+  const elementHolders = (e) => {
+    const parent = e && e.parentId ? byId.get(e.parentId) : null;
+    const grandParent = parent && parent.parentId ? byId.get(parent.parentId) : null;
+    return [workspaceProps, modelProps,
+      grandParent && grandParent.properties,
+      parent && parent.properties,
+      e && e.properties];
+  };
+  const relationshipHolders = (r) => {
+    const source = byId.get(r.sourceId);
+    const sourceParent = source && source.parentId ? byId.get(source.parentId) : null;
+    const linked = r.linkedRelationshipId
+      ? workspace.model.relationships.find(x => x.id === r.linkedRelationshipId) : null;
+    return [workspaceProps, modelProps,
+      sourceParent && sourceParent.properties,
+      source && source.properties,
+      linked && linked.properties,
+      r.properties];
+  };
+  const push = (severity, message, elementId, type, holders, relationship) => {
+    const finalSeverity = type
+      ? severityFor(type, severity, holders || [workspaceProps], relationship)
+      : severity;
+    // upstream keeps IGNORE findings in the result (and counts them)
     violations.push({ severity: finalSeverity, message, elementId: elementId || null, type: type || null });
   };
 
@@ -595,27 +737,27 @@ function inspectWorkspace(workspace, lang) {
   };
   for (const e of workspace.model.elements) {
     if (descriptionTypes[e.type] && !e.description) {
-      push('warning', msg.noDescription(e), e.id, descriptionTypes[e.type], [e.properties]);
+      push('warning', msg.noDescription(e), e.id, descriptionTypes[e.type], elementHolders(e));
     }
     if (technologyTypes[e.type] && !e.technology) {
-      push('warning', msg.noTechnology(e), e.id, technologyTypes[e.type], [e.properties]);
+      push('warning', msg.noTechnology(e), e.id, technologyTypes[e.type], elementHolders(e));
     }
     if (e.instanceOf && !byId.has(e.instanceOf)) {
-      push('error', msg.unknownInstanceOf(e), e.id, 'model.element.instance', [e.properties]);
+      push('error', msg.unknownInstanceOf(e), e.id, 'model.element.instance', elementHolders(e));
     }
     if (e.type === 'Deployment Node' &&
         !workspace.model.elements.some(k => k.parentId === e.id)) {
-      push('warning', msg.emptyDeploymentNode(e), e.id, 'model.deploymentnode.empty', [e.properties]);
+      push('warning', msg.emptyDeploymentNode(e), e.id, 'model.deploymentnode.empty', elementHolders(e));
     }
     if (e.type === 'Software System') {
       const hasContainers = workspace.model.elements.some(k => k.parentId === e.id && k.type === 'Container');
       if (hasContainers) {
         const doc = e.documentation || {};
         if (!(doc.sections || []).length) {
-          push('info', msg.systemNoDocumentation(e), e.id, 'model.softwaresystem.documentation', [e.properties]);
+          push('info', msg.systemNoDocumentation(e), e.id, 'model.softwaresystem.documentation', elementHolders(e));
         }
         if (!(doc.decisions || []).length) {
-          push('info', msg.systemNoDecisions(e), e.id, 'model.softwaresystem.decisions', [e.properties]);
+          push('info', msg.systemNoDecisions(e), e.id, 'model.softwaresystem.decisions', elementHolders(e));
         }
       }
     }
@@ -623,19 +765,19 @@ function inspectWorkspace(workspace, lang) {
   const connected = new Set();
   for (const r of workspace.model.relationships) {
     connected.add(r.sourceId); connected.add(r.destinationId);
-    if (!byId.has(r.sourceId)) push('error', msg.unknownSource(r), null, 'model.relationship.source', [r.properties]);
-    if (!byId.has(r.destinationId)) push('error', msg.unknownDestination(r), null, 'model.relationship.destination', [r.properties]);
-    if (!r.description) push('info', msg.relNoDescription(r), null, 'model.relationship.description', [r.properties]);
-    if (!r.technology) push('info', msg.relNoTechnology(r), null, 'model.relationship.technology', [r.properties]);
+    if (!byId.has(r.sourceId)) push('error', msg.unknownSource(r), null, 'model.relationship.source', relationshipHolders(r), r);
+    if (!byId.has(r.destinationId)) push('error', msg.unknownDestination(r), null, 'model.relationship.destination', relationshipHolders(r), r);
+    if (!r.description) push('info', msg.relNoDescription(r), null, 'model.relationship.description', relationshipHolders(r), r);
+    if (!r.technology) push('info', msg.relNoTechnology(r), null, 'model.relationship.technology', relationshipHolders(r), r);
   }
   for (const e of workspace.model.elements) {
     if (e.type === 'Group' || e.type === 'Deployment Group' || e.type === 'Deployment Node') continue;
     if (!connected.has(e.id)) {
-      push('info', msg.noRelationships(e), e.id, 'model.element.disconnected', [e.properties]);
+      push('info', msg.noRelationships(e), e.id, 'model.element.disconnected', elementHolders(e));
     }
   }
-  if (!workspace.model.elements.length) push('error', msg.emptyModel(), null, 'model.empty');
-  if (!workspace.views.length) push('warning', msg.emptyViews(), null, 'views.empty');
+  if (!workspace.model.elements.length) push('error', msg.emptyModel(), null, 'model.empty', [workspaceProps, modelProps]);
+  if (!workspace.views.length) push('warning', msg.emptyViews(), null, 'views.empty', [workspaceProps, viewSetProps]);
 
   const systems = workspace.model.elements.filter(e => e.type === 'Software System');
   const detailed = systems.filter(s =>
@@ -661,35 +803,35 @@ function inspectWorkspace(workspace, lang) {
   const inViews = new Set();
   for (const v of workspace.views) {
     if (isGeneratedViewKey(v)) {
-      push('info', msg.generatedViewKey(v), null, 'views.view.key', [v.properties]);
+      push('info', msg.generatedViewKey(v), null, 'views.view.key', [workspaceProps, viewSetProps, v.properties]);
       if (!v.autoLayout && v.type !== 'filtered' && v.type !== 'image') {
-        push('info', msg.manualLayout(v), null, 'views.view.layout', [v.properties]);
+        push('info', msg.manualLayout(v), null, 'views.view.layout', [workspaceProps, viewSetProps, v.properties]);
       }
     }
     if (v.type === 'filtered' || v.type === 'image') {
       if (v.type === 'filtered' && !workspace.views.some(b => b.key === v.baseViewKey)) {
-        push('error', msg.filteredUnknownBase(v), null, 'views.view.filtered', [v.properties]);
+        push('error', msg.filteredUnknownBase(v), null, 'views.view.filtered', [workspaceProps, viewSetProps, v.properties]);
       }
       continue;
     }
     const resolved = resolveView(workspace, v);
     resolved.elements.forEach(e => inViews.add(e.id));
     if (!resolved.elements.length) {
-      push('warning', msg.emptyView(v), null, 'views.view.empty', [v.properties]);
+      push('warning', msg.emptyView(v), null, 'views.view.empty', [workspaceProps, viewSetProps, v.properties]);
     }
     if (v.scopeId && !byId.has(v.scopeId) && !resolveElementId(workspace, v.scopeId)) {
-      push('error', msg.viewUnknownScope(v), null, 'views.view.scope', [v.properties]);
+      push('error', msg.viewUnknownScope(v), null, 'views.view.scope', [workspaceProps, viewSetProps, v.properties]);
     }
   }
   for (const e of workspace.model.elements) {
     if (e.type === 'Group' || e.type === 'Deployment Group') continue;
     if (!inViews.has(e.id)) {
-      push('info', msg.notInAnyView(e), e.id, 'model.element.noview', [e.properties]);
+      push('info', msg.notInAnyView(e), e.id, 'model.element.noview', elementHolders(e));
     }
   }
   for (const style of workspace.styles.elements) {
     if (style.metadata === false || String(style.metadata).toLowerCase() === 'false') {
-      push('info', msg.styleMetadata(style), null, 'views.styles.element.metadata', [style.properties]);
+      push('info', msg.styleMetadata(style), null, 'views.styles.element.metadata', [workspaceProps, viewSetProps, style.properties]);
     }
   }
   const viewByKey = new Map(workspace.views.map(v => [v.key, v]));
@@ -727,7 +869,7 @@ function inspectWorkspace(workspace, lang) {
   checkEmbedded('workspace', workspace.documentation, null);
   for (const e of workspace.model.elements) {
     if (e.documentation && ['Software System', 'Container', 'Component'].includes(e.type)) {
-      checkEmbedded(e.name, e.documentation, e.id, [e.properties]);
+      checkEmbedded(e.name, e.documentation, e.id, elementHolders(e));
     }
   }
   workspace.properties = workspace.properties || {};
@@ -735,7 +877,8 @@ function inspectWorkspace(workspace, lang) {
     workspace.properties[`structurizr.inspection.${sev}`] =
       String(violations.filter(v => v.severity === sev).length);
   }
-  workspace.properties['structurizr.inspection.ignore'] = String(ignoreCount);
+  workspace.properties['structurizr.inspection.ignore'] =
+    String(violations.filter(v => v.severity === 'ignore').length);
   return violations;
 }
 

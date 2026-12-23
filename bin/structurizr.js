@@ -16,12 +16,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectWorkspace } = require('../src/core/workspace');
-const { FORMATS } = require('../src/core/exporters');
+const { FORMATS, exportStructurizrJson } = require('../src/core/exporters');
 const { loadWorkspaceFile } = require('../src/core/load');
 const { exportStaticSite } = require('../src/core/staticsite');
 const { findComponents } = require('../src/core/components');
 const { WorkspaceApi, mergeLayoutInformation } = require('../src/core/api');
-const { toStructurizrJson } = require('../src/core/workspace');
 
 function load(file) {
   return loadWorkspaceFile(file);
@@ -31,6 +30,9 @@ function argValue(args, ...names) {
   for (const name of names) {
     const i = args.indexOf(name);
     if (i !== -1 && args[i + 1] !== undefined) return args[i + 1];
+    const prefix = `${name}=`;
+    const withValue = args.find(a => a.startsWith(prefix));
+    if (withValue !== undefined) return withValue.slice(prefix.length);
   }
   return null;
 }
@@ -51,7 +53,7 @@ function makeApi(args) {
 }
 
 async function apiCommand(command, api, file, ws, args) {
-  if (command === 'push') { await api.putWorkspace(toStructurizrJson(ws)); console.log('Workspace nahrán.'); }
+  if (command === 'push') { await api.putWorkspace(exportStructurizrJson(ws)); console.log('Workspace nahrán.'); }
   else if (command === 'pull') {
     const remote = await api.getWorkspace();
     const output = argValue(args, '-output', '--output')
@@ -130,7 +132,7 @@ async function main(argv) {
     const violations = inspectWorkspace(ws);
     if (!violations.length) console.log('Žádné nálezy.');
     for (const v of violations) console.log(`[${v.severity}] ${v.message}`);
-    return violations.some(v => v.severity === 'error') ? 1 : 0;
+    return violations.length ? 1 : 0;
   }
   if (command === 'list') {
     for (const e of ws.model.elements) console.log(`${e.id}\t${e.type}\t${e.name}`);
@@ -144,11 +146,12 @@ async function main(argv) {
     let otherFile = null;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '-output' || rest[i] === '--output') { i++; continue; }
+      if (/^--?output=/.test(rest[i])) continue;
       if (!rest[i].startsWith('-')) { otherFile = rest[i]; break; }
     }
     if (!otherFile) { console.error('merge: chybí soubor JSON, ze kterého se má layout převzít'); return 1; }
     const other = JSON.parse(fs.readFileSync(otherFile, 'utf8'));
-    const json = toStructurizrJson(ws);
+    const json = exportStructurizrJson(ws);
     const stats = mergeLayoutInformation(json, other);
     const output = argValue(rest, '-output', '--output') || 'workspace-merged.json';
     fs.writeFileSync(output, JSON.stringify(json, null, 2) + '\n');
@@ -168,13 +171,38 @@ async function main(argv) {
     const outputDir = argValue(rest, '-output', '--output');
     const base = path.basename(file).replace(/\.(dsl|json)$/i, '');
     const outputs = [];
+    const usedNames = new Set();
+    const uniqueName = (name) => {
+      // distinct view keys can sanitize to the same filename (a/b vs
+      // a_b, case-only differences, truncation); never overwrite
+      let candidate = name;
+      if (candidate.length > 180) {
+        const dot = candidate.lastIndexOf('.');
+        candidate = candidate.slice(0, 180 - (candidate.length - dot)) +
+          candidate.slice(dot);
+      }
+      if (!usedNames.has(candidate.toLowerCase())) {
+        usedNames.add(candidate.toLowerCase());
+        return candidate;
+      }
+      const dot = candidate.lastIndexOf('.');
+      const stem = dot === -1 ? candidate : candidate.slice(0, dot);
+      const ext = dot === -1 ? '' : candidate.slice(dot);
+      let n = 2;
+      while (usedNames.has(`${stem}-${n}${ext}`.toLowerCase())) n++;
+      candidate = `${stem}-${n}${ext}`;
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    };
     if (format.perView) {
       for (const v of ws.views) {
         const viewPart = String(v.key).replace(/[^A-Za-z0-9._-]/g, '_');
-        outputs.push({ name: `${base}-${viewPart}.${format.ext}`, content: await format.fn(ws, v) });
+        outputs.push({ name: uniqueName(`${base}-${viewPart}.${format.ext}`),
+          content: await format.fn(ws, v) });
       }
     } else {
-      outputs.push({ name: `${base}.${format.ext}`, content: await format.fn(ws) });
+      outputs.push({ name: uniqueName(`${base}.${format.ext}`),
+        content: await format.fn(ws) });
     }
     for (const out of outputs) {
       if (outputDir) {

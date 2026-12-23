@@ -3,8 +3,10 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron')
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const updater = require('./updater');
-const { scanFolder, isInsideFolder } = require('./folder');
-const { parseWorkspaceSource } = require('../core/load');
+const {
+  scanFolder, isInsideFolder, escapeCssAttrValue, atomicWriteFileSync,
+  dependencySignature, normalizeDeploymentResolved, parseWorkspaceTracked,
+} = require('./folder');
 const { scanDslSource } = require('../core/scan');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -31,10 +33,10 @@ const MAIN_I18N = {
     openFolderTitle: 'Open folder with DSL files', saveDslTitle: 'Save Structurizr DSL',
     exportTitle: 'Export {format}', saveImageTitle: 'Save image',
     notInFolder: 'The file is not inside the opened folder.',
-    onlyDslJsonOpen: 'Only .dsl/.json files can be opened.',
-    onlyDslJsonSave: 'Only .dsl/.json files can be saved.',
+    onlyDslJsonOpen: 'Only .dsl/.json/.txt files can be opened.',
+    onlyDslJsonSave: 'Only .dsl/.json/.txt files can be saved.',
     unknownFormat: 'Unknown format: {format}', noViewExport: 'The workspace has no view to export.',
-    dropOnly: 'Only a .dsl/.json file or a folder can be dropped.',
+    dropOnly: 'Only a .dsl/.json/.txt file or a folder can be dropped.',
     unknownExample: 'Unknown example: {name}',
     updateInstalling: 'Update installation is already running.',
     noUpdateReady: 'No update is ready to download.',
@@ -44,6 +46,18 @@ const MAIN_I18N = {
     packageOpened: 'The installer was downloaded and opened: {path}',
     downloadFailed: 'Downloading the installer failed: {detail}',
     autoComponents: 'Components (automatic)',
+    unsupportedFile: 'Unsupported file type: {name}. Open a .dsl, .json or .txt file.',
+    fileTooLarge: 'The file is too large (limit {limit} MB).',
+    pathNotAllowed: 'This path was not opened through the app and cannot be accessed.',
+    updateDownloadFailedDetail: 'Downloading the installer failed: {detail}',
+    updateDownloadFailedHttp: 'Downloading the installer failed (HTTP {status}).',
+    updateDownloadTimeout: 'Downloading the installer timed out (no data received).',
+    updateTooLarge: 'The installer is unexpectedly large; the download was stopped.',
+    updateNotInstaller: 'The downloaded file does not look like an installer (maybe an error page).',
+    updateChecksumMismatch: 'The SHA-256 checksum of the downloaded installer does not match; installation was stopped.',
+    updateBadInstallerType: 'Unexpected installer type; the update was stopped.',
+    updateUntrustedUrl: 'The installer download address is not trusted; the update was stopped.',
+    updateInstallFailed: 'Installing the update failed: {detail}',
   },
   cs: {
     file: 'Soubor', openDsl: 'Otevřít DSL…', openFolder: 'Otevřít složku…', save: 'Uložit',
@@ -57,10 +71,10 @@ const MAIN_I18N = {
     openFolderTitle: 'Otevřít složku s DSL soubory', saveDslTitle: 'Uložit Structurizr DSL',
     exportTitle: 'Exportovat {format}', saveImageTitle: 'Uložit obrázek',
     notInFolder: 'Soubor není uvnitř otevřené složky.',
-    onlyDslJsonOpen: 'Lze otevřít jen .dsl/.json soubor.',
-    onlyDslJsonSave: 'Lze uložit jen .dsl/.json soubor.',
+    onlyDslJsonOpen: 'Lze otevřít jen .dsl/.json/.txt soubor.',
+    onlyDslJsonSave: 'Lze uložit jen .dsl/.json/.txt soubor.',
     unknownFormat: 'Neznámý formát: {format}', noViewExport: 'Workspace nemá žádný pohled k exportu.',
-    dropOnly: 'Přetáhnout lze jen .dsl/.json soubor nebo složku.',
+    dropOnly: 'Přetáhnout lze jen .dsl/.json/.txt soubor nebo složku.',
     unknownExample: 'Neznámý příklad: {name}',
     updateInstalling: 'Instalace aktualizace už běží.',
     noUpdateReady: 'Není připravená žádná aktualizace ke stažení.',
@@ -70,6 +84,18 @@ const MAIN_I18N = {
     packageOpened: 'Instalátor byl stažen a otevřen: {path}',
     downloadFailed: 'Stažení instalátoru selhalo: {detail}',
     autoComponents: 'Komponenty (automaticky)',
+    unsupportedFile: 'Nepodporovaný typ souboru: {name}. Otevři soubor .dsl, .json nebo .txt.',
+    fileTooLarge: 'Soubor je příliš velký (limit {limit} MB).',
+    pathNotAllowed: 'Tato cesta nebyla otevřena přes aplikaci a nelze k ní přistoupit.',
+    updateDownloadFailedDetail: 'Stažení instalátoru selhalo: {detail}',
+    updateDownloadFailedHttp: 'Stažení instalátoru selhalo (HTTP {status}).',
+    updateDownloadTimeout: 'Stažení instalátoru vypršelo (nepřicházela žádná data).',
+    updateTooLarge: 'Instalátor je nečekaně velký, stahování bylo zastaveno.',
+    updateNotInstaller: 'Stažený soubor nevypadá jako instalátor (možná chybová stránka).',
+    updateChecksumMismatch: 'Kontrolní součet SHA-256 staženého instalátoru nesouhlasí, instalace byla zastavena.',
+    updateBadInstallerType: 'Nečekaný typ instalátoru, aktualizace byla zastavena.',
+    updateUntrustedUrl: 'Instalátor nemá důvěryhodnou adresu ke stažení, aktualizace byla zastavena.',
+    updateInstallFailed: 'Instalace aktualizace selhala: {detail}',
   },
   hr: {
     file: 'Datoteka', openDsl: 'Otvori DSL…', openFolder: 'Otvori mapu…', save: 'Spremi',
@@ -83,10 +109,10 @@ const MAIN_I18N = {
     openFolderTitle: 'Otvori mapu s DSL datotekama', saveDslTitle: 'Spremi Structurizr DSL',
     exportTitle: 'Izvezi {format}', saveImageTitle: 'Spremi sliku',
     notInFolder: 'Datoteka nije unutar otvorene mape.',
-    onlyDslJsonOpen: 'Mogu se otvoriti samo .dsl/.json datoteke.',
-    onlyDslJsonSave: 'Mogu se spremiti samo .dsl/.json datoteke.',
+    onlyDslJsonOpen: 'Mogu se otvoriti samo .dsl/.json/.txt datoteke.',
+    onlyDslJsonSave: 'Mogu se spremiti samo .dsl/.json/.txt datoteke.',
     unknownFormat: 'Nepoznat format: {format}', noViewExport: 'Radni prostor nema prikaz za izvoz.',
-    dropOnly: 'Može se ispustiti samo .dsl/.json datoteka ili mapa.',
+    dropOnly: 'Može se ispustiti samo .dsl/.json/.txt datoteka ili mapa.',
     unknownExample: 'Nepoznat primjer: {name}',
     updateInstalling: 'Instalacija ažuriranja već traje.',
     noUpdateReady: 'Nijedno ažuriranje nije spremno za preuzimanje.',
@@ -96,9 +122,26 @@ const MAIN_I18N = {
     packageOpened: 'Instalacijski program je preuzet i otvoren: {path}',
     downloadFailed: 'Preuzimanje instalacijskog programa nije uspjelo: {detail}',
     autoComponents: 'Komponente (automatski)',
+    unsupportedFile: 'Nepodržana vrsta datoteke: {name}. Otvori .dsl, .json ili .txt datoteku.',
+    fileTooLarge: 'Datoteka je prevelika (ograničenje {limit} MB).',
+    pathNotAllowed: 'Ova putanja nije otvorena kroz aplikaciju i ne može joj se pristupiti.',
+    updateDownloadFailedDetail: 'Preuzimanje instalacijskog programa nije uspjelo: {detail}',
+    updateDownloadFailedHttp: 'Preuzimanje instalacijskog programa nije uspjelo (HTTP {status}).',
+    updateDownloadTimeout: 'Preuzimanje instalacijskog programa je isteklo (nema podataka).',
+    updateTooLarge: 'Instalacijski program je neočekivano velik; preuzimanje je zaustavljeno.',
+    updateNotInstaller: 'Preuzeta datoteka ne izgleda kao instalacijski program (možda stranica s pogreškom).',
+    updateChecksumMismatch: 'SHA-256 kontrolni zbroj preuzetog instalacijskog programa ne podudara se; instalacija je zaustavljena.',
+    updateBadInstallerType: 'Neočekivana vrsta instalacijskog programa; ažuriranje je zaustavljeno.',
+    updateUntrustedUrl: 'Adresa za preuzimanje instalacijskog programa nije pouzdana; ažuriranje je zaustavljeno.',
+    updateInstallFailed: 'Instalacija ažuriranja nije uspjela: {detail}',
   },
 };
 let currentLang = 'en';
+/** 'cs-CZ' -> 'cs', 'hr-HR' -> 'hr', anything unknown -> 'en'. */
+function normalizeLang(lang) {
+  const primary = String(lang || '').toLowerCase().split(/[-_]/)[0];
+  return MAIN_I18N[primary] ? primary : 'en';
+}
 function mt(key, params) {
   let text = (MAIN_I18N[currentLang] && MAIN_I18N[currentLang][key]) || MAIN_I18N.en[key] || key;
   if (params) {
@@ -141,33 +184,6 @@ function clampStyles(workspace) {
   return { ...workspace, styles: { ...workspace.styles, elements, relationships } };
 }
 
-/**
- * Deployment views: an element whose parent is not part of the view
- * (excluded deployment node, fragment) must still be placed, so treat
- * it as a root. A childless deployment node is rendered as a regular
- * node instead of an empty box, so it (and edges to it) is visible.
- */
-function normalizeDeploymentResolved(resolved) {
-  const ids = new Set(resolved.elements.map(e => e.id));
-  const hasChild = new Set(resolved.elements.map(e => e.parentId).filter(Boolean));
-  const elements = resolved.elements.map(e => {
-    let out = e;
-    if (e.parentId && !ids.has(e.parentId)) out = { ...out, parentId: null };
-    if (e.type === 'Deployment Node' && !hasChild.has(e.id)) {
-      out = { ...out, type: 'Infrastructure Node' };
-    }
-    return out;
-  });
-  // Never emit an edge to a node that will not be rendered: endpoints
-  // must be in the view and not a (boxed) deployment node with children.
-  const rendered = new Set(elements
-    .filter(e => !(e.type === 'Deployment Node' && hasChild.has(e.id)))
-    .map(e => e.id));
-  const relationships = resolved.relationships.filter(r =>
-    rendered.has(r.sourceId) && rendered.has(r.destinationId));
-  return { ...resolved, elements, relationships };
-}
-
 /** Apply styled fontSize (core nodeSvg uses fixed CSS sizes). */
 function applyFontSizes(svg, workspace, elements) {
   const rules = [];
@@ -176,7 +192,9 @@ function applyFontSizes(svg, workspace, elements) {
     let fontSize;
     try { fontSize = clamp(styleFor(workspace, e).fontSize, 8, 32, 15); } catch { continue; }
     if (fontSize === 15) continue;
-    const id = String(e.id).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    // Full CSS escaping: an id with </style> or quotes must not be
+    // able to break out of the injected <style> block.
+    const id = escapeCssAttrValue(e.id);
     rules.push(`.node[data-id="${id}"] .node-name{font-size:${fontSize}px}` +
       `.node[data-id="${id}"] .node-type{font-size:${Math.round(fontSize * 0.72)}px}` +
       `.node[data-id="${id}"] .node-desc{font-size:${Math.round(fontSize * 0.78)}px}`);
@@ -195,18 +213,23 @@ function extractIncludes(source) {
   return includes;
 }
 
+/**
+ * A file without views still deserves a diagram (and an export):
+ * synthesize one with all elements and dashed parent links. Shared by
+ * the on-screen summary and export so both show the same diagram.
+ */
+function ensureSyntheticView(workspace, lang) {
+  if (workspace.views.length || !workspace.model.elements.length) return workspace;
+  return { ...workspace, views: [{
+    key: '__components', type: 'components-auto',
+    title: (MAIN_I18N[normalizeLang(lang)] || MAIN_I18N.en).autoComponents,
+    include: ['*'], exclude: [],
+    autoLayout: { direction: 'lr' },
+  }] };
+}
+
 async function summarize(workspace, manualLayouts, onlyViewKey, source, lang) {
-  workspace = clampStyles(workspace);
-  // A file without views still deserves a diagram: synthesize one with
-  // all elements and dashed parent (containment) links.
-  if (!workspace.views.length && workspace.model.elements.length) {
-    workspace = { ...workspace, views: [{
-      key: '__components', type: 'components-auto',
-      title: (MAIN_I18N[lang] || MAIN_I18N.en).autoComponents,
-      include: ['*'], exclude: [],
-      autoLayout: { direction: 'lr' },
-    }] };
-  }
+  workspace = ensureSyntheticView(clampStyles(workspace), lang);
   const byId = new Map(workspace.model.elements.map(e => [e.id, e]));
   // Elements represented in a view through a visible ancestor or via an
   // instance (deployment instance representing its container/system).
@@ -373,6 +396,120 @@ function buildMenu() {
   ]));
 }
 
+// ------------------------------------------------- known paths / recents
+// IPC path tightening: the renderer may only read/write/watch paths the
+// main process itself handed out (open dialog, drop, file association,
+// folder scan, example, save dialog) or that are in the main-owned
+// recent-files list. A compromised renderer cannot point the IPC at
+// arbitrary .dsl/.json paths on disk.
+const WORKSPACE_EXT = /\.(dsl|json|txt)$/i;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const knownPaths = new Set();
+let openedFolderRoot = null;
+let recentsCache = null;
+
+function recentsFile() {
+  return path.join(app.getPath('userData'), 'recent-files.json');
+}
+function loadRecents() {
+  if (recentsCache) return recentsCache;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(recentsFile(), 'utf8'));
+    recentsCache = Array.isArray(parsed.recent)
+      ? parsed.recent.filter(p => typeof p === 'string') : [];
+  } catch {
+    recentsCache = null; // not initialized yet (legacy import allowed)
+  }
+  return recentsCache;
+}
+function saveRecents() {
+  try {
+    fs.mkdirSync(path.dirname(recentsFile()), { recursive: true });
+    atomicWriteFileSync(recentsFile(),
+      JSON.stringify({ recent: recentsCache || [] }, null, 2));
+  } catch {}
+}
+function getRecents() {
+  return loadRecents() || [];
+}
+function rememberKnown(filePath) {
+  if (filePath) knownPaths.add(path.resolve(filePath));
+  return filePath;
+}
+function isKnownPath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const resolved = path.resolve(filePath);
+  if (knownPaths.has(resolved)) return true;
+  if (getRecents().some(p => path.resolve(p) === resolved)) return true;
+  if (openedFolderRoot && isInsideFolder(openedFolderRoot, resolved)) return true;
+  return false;
+}
+function addRecent(filePath) {
+  if (!filePath || !isKnownPath(filePath)) return getRecents();
+  const resolved = path.resolve(filePath);
+  recentsCache = [resolved,
+    ...getRecents().filter(p => path.resolve(p) !== resolved)].slice(0, 10);
+  saveRecents();
+  return recentsCache;
+}
+/** One-time migration of the renderer's legacy localStorage recents. */
+function importLegacyRecents(list) {
+  if (loadRecents() !== null) return recentsCache;
+  const valid = (Array.isArray(list) ? list : [])
+    .filter(p => typeof p === 'string' && path.isAbsolute(p) && WORKSPACE_EXT.test(p))
+    .filter(p => { try { return fs.statSync(p).isFile(); } catch { return false; } })
+    .slice(0, 10);
+  recentsCache = [...new Set(valid.map(p => path.resolve(p)))];
+  saveRecents();
+  return recentsCache;
+}
+/** Read a workspace file with extension/size/binary guards. */
+function readWorkspaceFile(filePath) {
+  if (!WORKSPACE_EXT.test(filePath || '')) {
+    throw new Error(mt('unsupportedFile', { name: path.basename(String(filePath || '')) }));
+  }
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) throw new Error(mt('unsupportedFile', { name: path.basename(filePath) }));
+  if (stat.size > MAX_FILE_BYTES) {
+    throw new Error(mt('fileTooLarge', { limit: MAX_FILE_BYTES / 1024 / 1024 }));
+  }
+  const content = fs.readFileSync(filePath, 'utf8');
+  if (content.includes('\0')) {
+    throw new Error(mt('unsupportedFile', { name: path.basename(filePath) }));
+  }
+  return content;
+}
+function checkSourceSize(source) {
+  if (typeof source !== 'string' || source.length > MAX_FILE_BYTES) {
+    throw new Error(mt('fileTooLarge', { limit: MAX_FILE_BYTES / 1024 / 1024 }));
+  }
+}
+/** Manual layouts come from renderer storage: keep only sane numbers. */
+function sanitizeManualLayouts(input) {
+  const out = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const [viewKey, positions] of Object.entries(input).slice(0, 100)) {
+    if (!positions || typeof positions !== 'object') continue;
+    const clean = {};
+    for (const [id, pos] of Object.entries(positions).slice(0, 5000)) {
+      const x = Number(pos && pos.x);
+      const y = Number(pos && pos.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        clean[id] = {
+          x: Math.min(200000, Math.max(-5000, x)),
+          y: Math.min(200000, Math.max(-5000, y)),
+        };
+      }
+    }
+    if (Object.keys(clean).length) out[String(viewKey).slice(0, 200)] = clean;
+  }
+  return out;
+}
+/** Path the renderer may use as parse base dir, or null. */
+function allowedBasePath(filePath) {
+  return filePath && isKnownPath(filePath) ? filePath : null;
+}
+
 const APP_INDEX = path.join(__dirname, '..', 'renderer', 'index.html');
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -399,13 +536,21 @@ function createWindow() {
     openExternalSafe(url);
   });
   mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (pendingOpenPath) {
+      const filePath = pendingOpenPath;
+      pendingOpenPath = null;
+      mainWindow.webContents.send('open-path', filePath);
+    }
+  });
   mainWindow.loadFile(APP_INDEX);
   buildMenu();
 }
 
 ipcMain.handle('set-language', (_event, lang) => {
-  if (MAIN_I18N[lang] && lang !== currentLang) {
-    currentLang = lang;
+  const normalized = normalizeLang(lang);
+  if (normalized !== currentLang) {
+    currentLang = normalized;
     buildMenu();
   }
   return currentLang;
@@ -413,21 +558,28 @@ ipcMain.handle('set-language', (_event, lang) => {
 
 // Parse cache: switching views (or re-parsing unchanged source) must not
 // re-parse/re-summarize the whole workspace; only the requested view's
-// SVG is rendered, from the cached workspace + resolved view.
-let parseCache = null; // {key, workspace, viewData, result, svgs: Map}
+// SVG is rendered, from the cached workspace + resolved view. The cache
+// is invalidated when any file the workspace includes changes on disk.
+let parseCache = null; // {key, workspace, viewData, result, svgs, deps, depsSig}
 ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyViewKey, lang) => {
   try {
+    checkSourceSize(source);
+    const basePath = allowedBasePath(filePath);
+    const layouts = sanitizeManualLayouts(manualLayouts);
+    const language = normalizeLang(lang);
+    const viewKey = typeof onlyViewKey === 'string' ? onlyViewKey.slice(0, 200) : null;
     const key = crypto.createHash('sha1')
-      .update(String(source || '')).update('\0')
-      .update(String(filePath || '')).update('\0')
-      .update(String(lang || 'en')).digest('hex');
-    if (parseCache && parseCache.key === key) {
+      .update(source).update('\0')
+      .update(String(basePath || '')).update('\0')
+      .update(language).digest('hex');
+    if (parseCache && parseCache.key === key &&
+        parseCache.depsSig === dependencySignature(parseCache.deps)) {
       const { workspace, viewData, result, svgs } = parseCache;
       const views = result.views.map(v => ({ ...v, svg: null }));
-      const targetKey = onlyViewKey && viewData.has(onlyViewKey)
-        ? onlyViewKey : (views[0] && views[0].key);
+      const targetKey = viewKey && viewData.has(viewKey)
+        ? viewKey : (views[0] && views[0].key);
       if (targetKey) {
-        const manual = manualLayouts && manualLayouts[targetKey];
+        const manual = layouts[targetKey];
         const svgKey = `${targetKey}\0${JSON.stringify(manual || null)}`;
         if (!svgs.has(svgKey)) {
           const { view, resolved } = viewData.get(targetKey);
@@ -441,19 +593,22 @@ ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyView
       }
       return { ok: true, result: { ...result, views } };
     }
+    const { workspace: parsed, deps } = parseWorkspaceTracked(source, basePath);
     const { result, workspace, viewData } = await summarize(
-      parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey, source, lang);
+      parsed, layouts, viewKey, source, language);
     const svgs = new Map();
     for (const v of result.views) {
       if (v.svg) {
-        const manual = manualLayouts && manualLayouts[v.key];
-        svgs.set(`${v.key}\0${JSON.stringify(manual || null)}`, v.svg);
+        svgs.set(`${v.key}\0${JSON.stringify(layouts[v.key] || null)}`, v.svg);
       }
     }
-    parseCache = { key, workspace, viewData, result, svgs };
+    parseCache = { key, workspace, viewData, result, svgs, deps,
+      depsSig: dependencySignature(deps) };
+    updateWatchDependencies(deps);
     return { ok: true, result };
   } catch (e) {
     parseCache = null;
+    if (e && e.deps) updateWatchDependencies(e.deps);
     let scanned = null;
     try { scanned = scanDslSource(source); } catch {}
     return { ok: false, error: e.message, scanned };
@@ -463,15 +618,29 @@ ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyView
 ipcMain.handle('open-file', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
     title: mt('openDslTitle'),
-    filters: [{ name: 'Structurizr workspace', extensions: ['dsl', 'json'] }, { name: mt('allFiles'), extensions: ['*'] }],
+    filters: [
+      { name: 'Structurizr workspace', extensions: ['dsl', 'json', 'txt'] },
+      { name: mt('allFiles'), extensions: ['*'] },
+    ],
     properties: ['openFile'],
   });
   if (canceled || !filePaths.length) return null;
   const filePath = filePaths[0];
-  return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+  // A .txt chosen via "All files" opens as DSL text; anything else is a
+  // clear message instead of a dead-end document that cannot be saved.
+  if (!WORKSPACE_EXT.test(filePath)) {
+    return { unsupported: true, filePath,
+      message: mt('unsupportedFile', { name: path.basename(filePath) }) };
+  }
+  rememberKnown(filePath);
+  return { filePath, content: readWorkspaceFile(filePath) };
 });
 
-let openedFolderRoot = null;
+async function scanAndRemember(root) {
+  const data = await scanFolder(root);
+  for (const file of data.files) rememberKnown(file.filePath);
+  return data;
+}
 
 ipcMain.handle('open-folder', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -480,116 +649,254 @@ ipcMain.handle('open-folder', async () => {
   });
   if (canceled || !filePaths.length) return null;
   openedFolderRoot = filePaths[0];
-  return scanFolder(openedFolderRoot);
+  return scanAndRemember(openedFolderRoot);
 });
 
 ipcMain.handle('rescan-folder', () => {
   if (!openedFolderRoot) return null;
-  return scanFolder(openedFolderRoot);
+  return scanAndRemember(openedFolderRoot);
 });
 
-const WORKSPACE_EXT = /\.(dsl|json)$/i;
 ipcMain.handle('read-folder-file', (_event, filePath) => {
   if (!WORKSPACE_EXT.test(filePath || '')) throw new Error(mt('onlyDslJsonOpen'));
   if (!openedFolderRoot || !isInsideFolder(openedFolderRoot, filePath)) {
     throw new Error(mt('notInFolder'));
   }
-  return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+  rememberKnown(filePath);
+  return { filePath, content: readWorkspaceFile(filePath) };
 });
 
 ipcMain.handle('read-file-path', (_event, filePath) => {
   if (!WORKSPACE_EXT.test(filePath || '')) throw new Error(mt('onlyDslJsonOpen'));
-  return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+  if (!isKnownPath(filePath)) throw new Error(mt('pathNotAllowed'));
+  return { filePath, content: readWorkspaceFile(filePath) };
 });
 
-let fileWatcher = null;
+ipcMain.handle('get-recents', () => getRecents());
+ipcMain.handle('remember-recent', (_event, filePath) => addRecent(filePath));
+ipcMain.handle('import-recents', (_event, list) => importLegacyRecents(list));
+
+// ------------------------------------------------------------- watcher
+// Watch the parent directories, not the files themselves: an external
+// editor saving atomically (write temp + rename over, VS Code style)
+// replaces the inode, and a file watcher would silently stop seeing
+// further edits. A directory watch survives the rename. Included files
+// are watched too, so editing a fragment re-parses the workspace.
+let watchState = null; // {filePath, deps, watchers: [], generation}
 let watchTimer = null;
+let watchGeneration = 0;
 // Content we just wrote ourselves: the watcher must not treat our own
 // save as an external change (save/watcher race).
-const recentlySaved = new Map(); // filePath -> {content, at}
-ipcMain.handle('watch-file', (_event, filePath) => {
-  if (fileWatcher) { fileWatcher.close(); fileWatcher = null; }
+const recentlySaved = new Map(); // resolved filePath -> {content, at}
+
+function armWatchers() {
+  if (!watchState) return;
+  for (const watcher of watchState.watchers) {
+    try { watcher.close(); } catch {}
+  }
+  watchState.watchers = [];
+  const generation = watchState.generation;
+  const byDir = new Map(); // dir -> Set of basenames
+  const targets = [watchState.filePath, ...watchState.deps].filter(Boolean);
+  for (const target of targets) {
+    const dir = path.dirname(path.resolve(target));
+    if (!byDir.has(dir)) byDir.set(dir, new Set());
+    byDir.get(dir).add(path.basename(target));
+  }
+  for (const [dir, names] of byDir) {
+    try {
+      const watcher = fs.watch(dir, (_event, filename) => {
+        if (filename && !names.has(String(filename))) return;
+        scheduleWatchCheck(generation);
+      });
+      watcher.on('error', () => {
+        // Directory replaced/removed: re-arm shortly if still current.
+        setTimeout(() => {
+          if (watchState && watchState.generation === generation) armWatchers();
+        }, 1000);
+      });
+      watchState.watchers.push(watcher);
+    } catch { /* directory gone; a later watch-file call re-arms */ }
+  }
+}
+
+function scheduleWatchCheck(generation, attempt = 0) {
   clearTimeout(watchTimer);
-  if (!filePath || !WORKSPACE_EXT.test(filePath)) return false;
-  try {
-    fileWatcher = fs.watch(filePath, () => {
-      clearTimeout(watchTimer);
-      watchTimer = setTimeout(() => {
-        try {
-          const content = fs.readFileSync(filePath, 'utf8');
-          const saved = recentlySaved.get(filePath);
-          if (saved && saved.content === content && Date.now() - saved.at < 10000) return;
-          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('file-changed', { filePath, content });
-        } catch { /* file temporarily missing during save */ }
-      }, 250);
-    });
-    return true;
-  } catch {
+  watchTimer = setTimeout(() => {
+    if (!watchState || watchState.generation !== generation) return;
+    const { filePath } = watchState;
+    let content;
+    try {
+      content = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      // Temporarily missing mid-rename: retry a few times.
+      if (attempt < 5) scheduleWatchCheck(generation, attempt + 1);
+      return;
+    }
+    const saved = recentlySaved.get(path.resolve(filePath));
+    const ownSave = saved && saved.content === content &&
+      Date.now() - saved.at < 10000;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const depsSig = dependencySignature(watchState.deps);
+    const depsChanged = depsSig !== watchState.depsSig;
+    watchState.depsSig = depsSig;
+    if (!ownSave && content !== watchState.lastContent) {
+      watchState.lastContent = content;
+      mainWindow.webContents.send('file-changed', { filePath, content });
+    } else if (depsChanged) {
+      // Main file unchanged but an included file changed.
+      watchState.lastContent = content;
+      mainWindow.webContents.send('dependency-changed', { filePath });
+    } else {
+      watchState.lastContent = content;
+    }
+  }, 250);
+}
+
+/** Called after each parse with the files the workspace includes. */
+function updateWatchDependencies(deps) {
+  if (!watchState) return;
+  const next = [...new Set((deps || []).map(d => path.resolve(d)))]
+    .filter(d => d !== path.resolve(watchState.filePath));
+  const current = watchState.deps;
+  if (next.length === current.length && next.every(d => current.includes(d))) return;
+  watchState.deps = next;
+  watchState.depsSig = dependencySignature(next);
+  armWatchers();
+}
+
+ipcMain.handle('watch-file', (_event, filePath) => {
+  clearTimeout(watchTimer);
+  if (watchState) {
+    for (const watcher of watchState.watchers) {
+      try { watcher.close(); } catch {}
+    }
+    watchState = null;
+  }
+  if (!filePath || !WORKSPACE_EXT.test(filePath) || !isKnownPath(filePath)) {
     return false;
   }
+  let lastContent = null;
+  try { lastContent = fs.readFileSync(filePath, 'utf8'); } catch {}
+  watchState = {
+    filePath, deps: [], depsSig: dependencySignature([]), watchers: [],
+    generation: ++watchGeneration, lastContent,
+  };
+  armWatchers();
+  return watchState.watchers.length > 0;
 });
 
 ipcMain.handle('save-file', async (_event, filePath, content) => {
+  checkSourceSize(content);
   let target = filePath;
+  if (target && !isKnownPath(target)) target = null; // force the dialog
   if (!target) {
     const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
       title: mt('saveDslTitle'),
       defaultPath: 'workspace.dsl',
-      filters: [{ name: 'Structurizr DSL', extensions: ['dsl'] }],
+      filters: [{ name: 'Structurizr DSL', extensions: ['dsl', 'json', 'txt'] }],
     });
     if (canceled || !chosen) return null;
-    target = chosen;
+    target = WORKSPACE_EXT.test(chosen) ? chosen : `${chosen}.dsl`;
   }
   if (!WORKSPACE_EXT.test(target)) throw new Error(mt('onlyDslJsonSave'));
-  recentlySaved.set(target, { content, at: Date.now() });
+  rememberKnown(target);
+  recentlySaved.set(path.resolve(target), { content, at: Date.now() });
   if (recentlySaved.size > 20) recentlySaved.delete(recentlySaved.keys().next().value);
-  fs.writeFileSync(target, content);
+  atomicWriteFileSync(target, content);
+  // Refresh the timestamp after the write so the watcher echo of our
+  // own atomic rename is still recognised as ours.
+  recentlySaved.set(path.resolve(target), { content, at: Date.now() });
+  if (watchState && path.resolve(watchState.filePath) === path.resolve(target)) {
+    watchState.lastContent = content;
+  }
+  addRecent(target);
   return target;
 });
 
-ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey) => {
+ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey, manualLayouts) => {
   const format = FORMATS[formatName];
   if (!format) throw new Error(mt('unknownFormat', { format: formatName }));
-  const workspace = parseWorkspaceSource(source, filePath);
+  checkSourceSize(source);
+  const basePath = allowedBasePath(filePath);
+  // Same preparation as the displayed diagram: clamped styles, the
+  // synthetic components view when the file has no views, deployment
+  // normalization and the manual layout the user arranged on screen.
+  const workspace = ensureSyntheticView(
+    clampStyles(parseWorkspaceTracked(source, basePath).workspace), currentLang);
   const view = workspace.views.find(v => v.key === viewKey) || workspace.views[0];
   if (format.perView && !view) throw new Error(mt('noViewExport'));
-  const content = await format.fn(workspace, view);
-  const base = filePath ? path.basename(filePath).replace(/\.dsl$/i, '') : 'workspace';
-  const defaultName = format.perView ? `${base}-${view.key}.${format.ext}` : `${base}.${format.ext}`;
+  let content;
+  if (formatName === 'svg') {
+    let resolved = resolveView(workspace, view);
+    if (view.type === 'deployment') resolved = normalizeDeploymentResolved(resolved);
+    const manual = sanitizeManualLayouts(manualLayouts)[view.key];
+    content = applyFontSizes(
+      await renderSvg(workspace, view, resolved, manual),
+      workspace, resolved.elements);
+  } else {
+    content = await format.fn(workspace, view);
+  }
+  const base = (basePath ? path.basename(basePath).replace(/\.(dsl|json|txt)$/i, '')
+    : 'workspace').replace(/[^\w.-]+/g, '_');
+  const safeViewKey = String(view ? view.key : '').replace(/[^\w.-]+/g, '_');
+  const defaultName = format.perView
+    ? `${base}-${safeViewKey}.${format.ext}` : `${base}.${format.ext}`;
   const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
     title: mt('exportTitle', { format: formatName }),
     defaultPath: defaultName,
+    filters: [{ name: formatName.toUpperCase(), extensions: [format.ext] }],
   });
   if (canceled || !chosen) return null;
-  fs.writeFileSync(chosen, content);
-  return chosen;
+  const target = chosen.toLowerCase().endsWith(`.${format.ext}`)
+    ? chosen : `${chosen}.${format.ext}`;
+  atomicWriteFileSync(target, content);
+  return target;
 });
 
 ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
+  // PNG export only: fixed extension, sanitized name, size/magic check.
+  const safeName = path.basename(String(defaultName || 'diagram.png'))
+    .replace(/[^\w.-]+/g, '_').replace(/\.png$/i, '') + '.png';
+  if (typeof base64 !== 'string' || base64.length > 64 * 1024 * 1024) {
+    throw new Error(mt('fileTooLarge', { limit: 48 }));
+  }
+  const buffer = Buffer.from(base64, 'base64');
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (!buffer.subarray(0, 8).equals(pngMagic)) {
+    throw new Error(mt('unsupportedFile', { name: safeName }));
+  }
   const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
     title: mt('saveImageTitle'),
-    defaultPath: defaultName,
+    defaultPath: safeName,
+    filters: [{ name: 'PNG', extensions: ['png'] }],
   });
   if (canceled || !chosen) return null;
-  fs.writeFileSync(chosen, Buffer.from(base64, 'base64'));
-  return chosen;
+  const target = chosen.toLowerCase().endsWith('.png') ? chosen : `${chosen}.png`;
+  atomicWriteFileSync(target, buffer);
+  return target;
 });
 
-ipcMain.handle('open-dropped', (_event, filePath) => {
+ipcMain.handle('open-dropped', async (_event, filePath) => {
+  if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+    throw new Error(mt('dropOnly'));
+  }
   const stat = fs.statSync(filePath);
   if (stat.isDirectory()) {
     openedFolderRoot = filePath;
-    return { kind: 'folder', data: scanFolder(filePath) };
+    return { kind: 'folder', data: await scanAndRemember(filePath) };
   }
   if (!WORKSPACE_EXT.test(filePath)) {
     throw new Error(mt('dropOnly'));
   }
-  return { kind: 'file', filePath, content: fs.readFileSync(filePath, 'utf8') };
+  rememberKnown(filePath);
+  return { kind: 'file', filePath, content: readWorkspaceFile(filePath) };
 });
 
 ipcMain.handle('load-example', (_event, name) => {
   if (!['getting-started', 'big-bank'].includes(name)) throw new Error(mt('unknownExample', { name }));
   const file = path.join(__dirname, '..', '..', 'examples', `${name}.dsl`);
+  rememberKnown(file);
   return { filePath: file, content: fs.readFileSync(file, 'utf8') };
 });
 
@@ -611,6 +918,21 @@ ipcMain.handle('app-version', () => app.getVersion());
 ipcMain.handle('check-update', () => runUpdateCheck(true));
 
 let installingUpdate = false;
+
+/** Spawn detached, but surface an immediate spawn failure. */
+function spawnDetached(command) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, [], { detached: true, stdio: 'ignore' });
+    let settled = false;
+    child.on('error', (e) => {
+      if (!settled) { settled = true; reject(e); }
+    });
+    setTimeout(() => {
+      if (!settled) { settled = true; child.unref(); resolve(); }
+    }, 400);
+  });
+}
+
 ipcMain.handle('install-update', async () => {
   if (installingUpdate) throw new Error(mt('updateInstalling'));
   if (!pendingUpdate || !pendingUpdate.asset) {
@@ -622,49 +944,125 @@ ipcMain.handle('install-update', async () => {
     }
   };
   installingUpdate = true;
-  const downloadDir = path.join(app.getPath('temp'), 'dslviewer-update');
-  let file;
+  let willQuit = false;
+  // Unpredictable private download directory (mkdtemp): a predictable
+  // temp path could be pre-planted as a symlink by another local user.
+  let downloadDir = null;
   try {
-    file = await updater.downloadAsset(pendingUpdate.asset, downloadDir, sendProgress);
+    downloadDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'dslviewer-update-'));
+    const file = await updater.downloadAsset(pendingUpdate.asset, downloadDir, sendProgress);
+
+    if (process.platform === 'win32') {
+      await spawnDetached(file);
+      pendingUpdate = null;
+      willQuit = true;
+      setTimeout(() => app.quit(), 500);
+      return { action: 'installer-started', message: mt('installerStarted') };
+    }
+    if (process.platform === 'linux' && process.env.APPIMAGE) {
+      const target = process.env.APPIMAGE;
+      const backup = `${target}.bak`;
+      fs.chmodSync(file, 0o755);
+      // Keep the previous AppImage as .bak for rollback, replace
+      // atomically, and restore the backup if the new one won't start.
+      try { fs.copyFileSync(target, backup); } catch {}
+      const staged = `${target}.new-${crypto.randomBytes(6).toString('hex')}`;
+      try { fs.renameSync(file, staged); }
+      catch (e) {
+        if (e.code !== 'EXDEV') throw e;
+        fs.copyFileSync(file, staged);
+        fs.chmodSync(staged, 0o755);
+      }
+      fs.renameSync(staged, target);
+      try {
+        await spawnDetached(target);
+      } catch (e) {
+        try { fs.copyFileSync(backup, target); fs.chmodSync(target, 0o755); } catch {}
+        throw e;
+      }
+      pendingUpdate = null;
+      willQuit = true;
+      setTimeout(() => app.quit(), 500);
+      return { action: 'appimage-replaced', message: mt('appimageReplaced') };
+    }
+    // macOS (.dmg) and Linux without AppImage: open the package for the user.
+    const openError = await shell.openPath(file);
+    if (openError) throw new Error(openError);
+    pendingUpdate = null;
+    return {
+      action: 'package-opened',
+      message: process.platform === 'darwin'
+        ? mt('dmgOpened')
+        : mt('packageOpened', { path: file }),
+    };
   } catch (e) {
-    installingUpdate = false;
-    throw new Error(mt('downloadFailed', { detail: e.message }));
+    if (downloadDir) {
+      try { fs.rmSync(downloadDir, { recursive: true, force: true }); } catch {}
+    }
+    // Localize updater errors by their message key; anything else is
+    // wrapped so the renderer never shows a raw Czech string in EN/HR.
+    if (e && e.messageKey && MAIN_I18N.en[e.messageKey]) {
+      throw new Error(mt(e.messageKey, e.messageParams || {}));
+    }
+    throw new Error(mt('updateInstallFailed', { detail: e.message }));
+  } finally {
+    // Never leave the flow wedged: only a successful hand-off that is
+    // about to quit keeps the flag set.
+    if (!willQuit) installingUpdate = false;
   }
-
-  if (process.platform === 'win32') {
-    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
-    pendingUpdate = null;
-    setTimeout(() => app.quit(), 500);
-    return { action: 'installer-started', message: mt('installerStarted') };
-  }
-  if (process.platform === 'linux' && process.env.APPIMAGE) {
-    const target = process.env.APPIMAGE;
-    fs.chmodSync(file, 0o755);
-    try { fs.renameSync(file, target + '.new'); }
-    catch (e) { if (e.code !== 'EXDEV') throw e; fs.copyFileSync(file, target + '.new'); }
-    fs.renameSync(target + '.new', target);
-    spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
-    pendingUpdate = null;
-    setTimeout(() => app.quit(), 500);
-    return { action: 'appimage-replaced', message: mt('appimageReplaced') };
-  }
-  // macOS (.dmg) and Linux without AppImage: open the package for the user.
-  await shell.openPath(file);
-  installingUpdate = false;
-  pendingUpdate = null;
-  return {
-    action: 'package-opened',
-    message: process.platform === 'darwin'
-      ? mt('dmgOpened')
-      : mt('packageOpened', { path: file }),
-  };
 });
 
-app.whenReady().then(() => {
-  createWindow();
-  // Automatic check shortly after start, then every 6 hours.
-  setTimeout(() => runUpdateCheck(false), 5000);
-  setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
-});
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+// ------------------------------------------------- file association
+// .dsl association (package.json fileAssociations): the OS passes the
+// path via argv (Windows/Linux), the macOS open-file event, or a second
+// instance invocation, which the single-instance lock forwards here.
+let pendingOpenPath = null;
+function extractFileArg(argv) {
+  for (const arg of (argv || []).slice(1)) {
+    if (!arg || arg.startsWith('-')) continue;
+    if (!WORKSPACE_EXT.test(arg)) continue;
+    try {
+      if (fs.statSync(arg).isFile()) return path.resolve(arg);
+    } catch {}
+  }
+  return null;
+}
+function openPathInWindow(filePath) {
+  if (!filePath) return;
+  rememberKnown(filePath);
+  if (mainWindow && !mainWindow.isDestroyed() &&
+      !mainWindow.webContents.isLoading()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    mainWindow.webContents.send('open-path', filePath);
+  } else {
+    pendingOpenPath = filePath;
+  }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+    openPathInWindow(extractFileArg(argv));
+  });
+  // macOS: must be registered before ready to catch the launch file.
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    openPathInWindow(filePath);
+  });
+  app.whenReady().then(() => {
+    createWindow();
+    openPathInWindow(extractFileArg(process.argv));
+    // Automatic check shortly after start, then every 6 hours.
+    setTimeout(() => runUpdateCheck(false), 5000);
+    setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
+  });
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+}

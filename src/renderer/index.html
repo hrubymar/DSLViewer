@@ -99,14 +99,14 @@
       <div id="line-bubble" hidden></div>
       <div class="editor-stack">
         <pre id="highlight" aria-hidden="true"><code id="highlight-code"></code></pre>
-        <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+        <textarea id="editor" spellcheck="false" wrap="off" aria-label="DSL editor" data-i18n-aria="editorLabel"></textarea>
         <div id="autocomplete" hidden></div>
       </div>
     </div>
     <div id="problems" hidden>
       <div class="problems-head">
         <button id="problems-toggle" data-i18n-title="collapseExpandProblems" title=""><span id="problems-arrow">▾</span> <span data-i18n="problems">Problems</span> <span id="problems-count"></span></button>
-        <div class="problems-filters" role="group" aria-label="Problems filter">
+        <div class="problems-filters" role="group" aria-label="Problems filter" data-i18n-aria="problemsFilter">
           <button data-problems-filter="all" class="active" data-i18n="all">All</button>
           <button data-problems-filter="error" data-i18n="errors">Errors</button>
           <button data-problems-filter="warning" data-i18n="warnings">Warnings</button>
@@ -164,16 +164,16 @@
   <span id="status-stats" class="status-item"></span>
   <button id="status-version" class="status-item" data-i18n-title="versionAndUpdates" title=""></button>
 </footer>
-<div id="drop-overlay" hidden><div data-i18n="dropHere">Drop a .dsl/.json file or a folder</div></div>
+<div id="drop-overlay" hidden><div data-i18n="dropHere">Drop a .dsl/.json/.txt file or a folder</div></div>
 <div id="context-menu" class="menu" role="menu" hidden></div>
 <div id="palette-overlay" hidden>
-  <div id="palette" role="dialog" aria-label="Command palette">
+  <div id="palette" role="dialog" aria-label="Command palette" data-i18n-aria="commandPalette">
     <input id="palette-input" type="text" data-i18n-placeholder="palettePlaceholder" placeholder="Type a command…">
     <div id="palette-list"></div>
   </div>
 </div>
 <div id="docs-overlay" hidden>
-  <div id="docs-dialog" role="dialog" aria-label="Documentation">
+  <div id="docs-dialog" role="dialog" aria-label="Documentation" data-i18n-aria="documentationTitle">
     <div class="settings-head">
       <strong data-i18n="documentationTitle">Documentation and decisions</strong>
       <button id="btn-close-docs" class="icon-btn" data-i18n-title="close" title="">
@@ -183,7 +183,7 @@
   </div>
 </div>
 <div id="settings-overlay" hidden>
-  <div id="settings-dialog" role="dialog" aria-label="Settings">
+  <div id="settings-dialog" role="dialog" aria-label="Settings" data-i18n-aria="settingsTitle">
     <div class="settings-head">
       <strong data-i18n="settingsTitle">Settings</strong>
       <button id="btn-close-settings" class="icon-btn" data-i18n-title="close" title="">

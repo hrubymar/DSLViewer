@@ -36,7 +36,7 @@ test('API: key-only auth, branch in path, lock/unlock query', async () => {
   assert.match((await main.getWorkspace()).url, /\/workspace\/1$/);
 });
 
-test('API push: merges remote layout/settings/animations, stamps real id', async () => {
+test('API push: merges remote layout/settings (not animations), stamps real id', async () => {
   const { WorkspaceApi } = require('../src/core/api');
   const remote = {
     id: 42,
@@ -80,7 +80,7 @@ test('API push: merges remote layout/settings/animations, stamps real id', async
   assert.deepEqual(view.relationships[0].vertices, [{ x: 1, y: 2 }]);
   assert.equal(view.relationships[0].position, 40);
   assert.equal(view.paperSize, 'A3');
-  assert.deepEqual(view.animations, [{ elements: ['1'], relationships: ['3'] }]);
+  assert.equal(view.animations, undefined); // deleted animations must not resurrect from remote
   assert.equal(put.body.views.configuration.lastSavedView, 'landscape');
   assert.equal(local.id, 0); // caller's object untouched
 });

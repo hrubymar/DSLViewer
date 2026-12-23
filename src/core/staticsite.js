@@ -24,6 +24,9 @@ function viewFileNames(views) {
     let base = String(view.key ?? '').replace(/[^A-Za-z0-9._-]/g, '_')
       .replace(/^\.+/, '').replace(/\.+$/, '');
     if (!base) base = 'view';
+    // keep well below filesystem filename limits (255 bytes); the
+    // uniqueness handling below disambiguates truncated collisions
+    if (base.length > 100) base = base.slice(0, 100).replace(/\.+$/, '');
     if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `${base}-view`;
     let fileName = `${base}.html`;
     if (used.has(fileName.toLowerCase())) {
@@ -43,25 +46,50 @@ async function exportStaticSite(workspace, outputDir) {
   const fileNames = viewFileNames(workspace.views);
   const viewLinks = workspace.views.map((v, i) =>
     `<li><a href="${esc(fileNames[i])}">${esc(v.title || v.key)}</a> (${esc(v.type)})</li>`).join('\n');
-  const docs = workspace.documentation;
-  let docsHtml = '';
-  if (docs && ((docs.sections || []).length || (docs.decisions || []).length)) {
-    docsHtml = '<h2>Dokumentace</h2>' + (docs.sections || []).map(s =>
+  const documentationHtml = (docs) => {
+    if (!docs || !((docs.sections || []).length || (docs.decisions || []).length)) {
+      return '';
+    }
+    return (docs.sections || []).map(s =>
       `<h3>${esc(s.title)}</h3><pre>${esc(s.content)}</pre>`).join('\n')
       + (docs.decisions || []).map(d =>
         `<h3>${esc(d.title)} (${esc(d.status || '')})</h3><pre>${esc(d.content)}</pre>`).join('\n');
-  }
+  };
+  const docsHtml = documentationHtml(workspace.documentation)
+    ? '<h2>Dokumentace</h2>' + documentationHtml(workspace.documentation) : '';
+  const elementDocs = (workspace.model.elements || [])
+    .filter(e => documentationHtml(e.documentation));
+  const elementDocsHtml = elementDocs.length
+    ? '<h2>Dokumentace prvků</h2>' + elementDocs.map(e =>
+      `<section><h3>${esc(e.name)} (${esc(e.type)})</h3>` +
+      `${documentationHtml(e.documentation)}</section>`).join('\n')
+    : '';
   const index = page(workspace.name,
     `<h1>${esc(workspace.name)}</h1><p>${esc(workspace.description || '')}</p>
-     <h2>Pohledy</h2><ul>${viewLinks}</ul>${docsHtml}`);
+     <h2>Pohledy</h2><ul>${viewLinks}</ul>${docsHtml}${elementDocsHtml}`);
   fs.writeFileSync(path.join(outputDir, 'index.html'), index);
   written.push('index.html');
   for (let i = 0; i < workspace.views.length; i++) {
     const view = workspace.views[i];
-    const svg = await renderSvg(workspace, view, resolveView(workspace, view));
+    let body;
+    if (view.type === 'image') {
+      const content = String(view.contentLight || view.content ||
+        view.imageSource || '');
+      const isImageRef = content && !content.includes('\n') &&
+        /^(data:image\/|https?:\/\/|\/|\.|[\w-]+\.(png|jpe?g|gif|svg|webp)([?#].*)?$)/i
+          .test(content.trim());
+      body = isImageRef
+        ? `<img src="${esc(content.trim())}" alt="${esc(view.title || view.key)}" style="max-width:100%">`
+        : content.trim()
+          ? `<pre>${esc(content)}</pre>`
+          : '<p>(image view bez obsahu)</p>';
+      if (view.description) body = `<p>${esc(view.description)}</p>${body}`;
+    } else {
+      body = await renderSvg(workspace, view, resolveView(workspace, view));
+    }
     const html = page(view.title || view.key,
       `<nav><a href="index.html">← ${esc(workspace.name)}</a></nav>
-       <h1>${esc(view.title || view.key)}</h1>${svg}`);
+       <h1>${esc(view.title || view.key)}</h1>${body}`);
     fs.writeFileSync(path.join(outputDir, fileNames[i]), html);
     written.push(fileNames[i]);
   }

@@ -596,3 +596,5 @@ Nejdřív tedy golden testy nad fixture, teprve potom UI.
     na certifikáty vlastníka.
 - Roadmapa fází 1–10 je tímto projitá; zbývající rozdíly viz
   `docs/PARITY.md` (!script/!plugin, přesný layout Graphvizu, server).
+
+- **0.28.0** — druhý audit, opraveno vše vč. středních: cyklický include/extends, perspective bloky, deployment include expanze, expression tokenizer, JSON environment/scope/pořadí, API success:false, merge layoutu, HTML injection, omezení include při skenu složky, watcher/cache na includované soubory, výkon cross-highlightu, asociace .dsl, atomické ukládání, zpevnění updateru. 86/86 testů, parity 107/107, 82 bez varování, AWS vztahy 4=4. Vědomě ponecháno: dokumentace v DSL exportu jen jako komentáře (upstream DSL nemá inline formu), render nepovolených prvků v pohledu z JSON.

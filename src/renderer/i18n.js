@@ -35,7 +35,7 @@ const I18N = {
     folderDefault: "Folder", resizePanel: "Resize panel",
     collapseExpandDir: "Collapse/expand directory", collapseExpandProblems: "Collapse/expand problems",
     showProblems: "Show problems", versionAndUpdates: "Version and updates",
-    dropHere: "Drop a .dsl/.json file or a folder", commandPalette: "Command palette",
+    dropHere: "Drop a .dsl/.json/.txt file or a folder", commandPalette: "Command palette",
     palettePlaceholder: "Type a command…", documentationTitle: "Documentation and decisions",
     close: "Close", settingsTitle: "Settings",
     diagramNote: "The diagram stays on a white background as in exports; the app appearance changes.", fontSize: "Font size",
@@ -88,6 +88,15 @@ const I18N = {
     storageFull: "Could not save the draft (browser storage is full); unsaved changes may be lost on restart.", foldGuard: "Folded text cannot be edited directly — unfold the block first (▸ in the gutter).",
     diskChangedDraftKept: "The file changed on disk since the draft was made; your unsaved draft was kept.", themeJson: "Theme (JSON)",
     autoComponentsTitle: "Components (automatic)", relationshipHighlighted: "Relationship highlighted in the diagram.",
+    unsupportedFile: "Unsupported file type: {name}. Open a .dsl, .json or .txt file.",
+    problemsFilter: "Problems filter", editorLabel: "DSL editor",
+    updateDownloadFailedDetail: "Downloading the installer failed: {detail}",
+    updateDownloadFailedHttp: "Downloading the installer failed (HTTP {status}).",
+    updateDownloadTimeout: "Downloading the installer timed out (no data received).",
+    updateTooLarge: "The installer is unexpectedly large; the download was stopped.",
+    updateNotInstaller: "The downloaded file does not look like an installer (maybe an error page).",
+    updateChecksumMismatch: "The SHA-256 checksum of the downloaded installer does not match; installation was stopped.",
+    updateBadInstallerType: "Unexpected installer type; the update was stopped.",
   },
   cs: {
     open: 'Otevřít', folder: 'Složka', save: 'Uložit', export: 'Export',
@@ -123,7 +132,7 @@ const I18N = {
     folderDefault: "Složka", resizePanel: "Změnit šířku panelu",
     collapseExpandDir: "Sbalit/rozbalit adresář", collapseExpandProblems: "Sbalit/rozbalit problémy",
     showProblems: "Zobrazit problémy", versionAndUpdates: "Verze a aktualizace",
-    dropHere: "Pusť soubor .dsl/.json nebo složku", commandPalette: "Paleta příkazů",
+    dropHere: "Pusť soubor .dsl/.json/.txt nebo složku", commandPalette: "Paleta příkazů",
     palettePlaceholder: "Zadej příkaz…", documentationTitle: "Dokumentace a rozhodnutí",
     close: "Zavřít", settingsTitle: "Nastavení",
     diagramNote: "Diagram zůstává na bílém pozadí jako v exportu, mění se vzhled aplikace.", fontSize: "Velikost písma",
@@ -176,6 +185,15 @@ const I18N = {
     storageFull: "Nepodařilo se uložit rozpracovanou verzi (úložiště je plné); neuložené úpravy se po restartu mohou ztratit.", foldGuard: "Sbalený text nelze upravovat přímo — nejdřív blok rozbal (▸ v okraji editoru).",
     diskChangedDraftKept: "Soubor se od vzniku rozpracované verze změnil na disku; tvoje neuložená verze byla zachována.", themeJson: "Téma (JSON)",
     autoComponentsTitle: "Komponenty (automaticky)", relationshipHighlighted: "Vazba zvýrazněna v diagramu.",
+    unsupportedFile: "Nepodporovaný typ souboru: {name}. Otevři soubor .dsl, .json nebo .txt.",
+    problemsFilter: "Filtr problémů", editorLabel: "Editor DSL",
+    updateDownloadFailedDetail: "Stažení instalátoru selhalo: {detail}",
+    updateDownloadFailedHttp: "Stažení instalátoru selhalo (HTTP {status}).",
+    updateDownloadTimeout: "Stažení instalátoru vypršelo (nepřicházela žádná data).",
+    updateTooLarge: "Instalátor je nečekaně velký, stahování bylo zastaveno.",
+    updateNotInstaller: "Stažený soubor nevypadá jako instalátor (možná chybová stránka).",
+    updateChecksumMismatch: "Kontrolní součet SHA-256 staženého instalátoru nesouhlasí, instalace byla zastavena.",
+    updateBadInstallerType: "Nečekaný typ instalátoru, aktualizace byla zastavena.",
   },
   hr: {
     open: 'Otvori', folder: 'Mapa', save: 'Spremi', export: 'Izvoz',
@@ -211,7 +229,7 @@ const I18N = {
     folderDefault: "Mapa", resizePanel: "Promijeni širinu panela",
     collapseExpandDir: "Skupi/proširi direktorij", collapseExpandProblems: "Skupi/proširi probleme",
     showProblems: "Prikaži probleme", versionAndUpdates: "Verzija i ažuriranja",
-    dropHere: "Ispusti .dsl/.json datoteku ili mapu", commandPalette: "Paleta naredbi",
+    dropHere: "Ispusti .dsl/.json/.txt datoteku ili mapu", commandPalette: "Paleta naredbi",
     palettePlaceholder: "Unesi naredbu…", documentationTitle: "Dokumentacija i odluke",
     close: "Zatvori", settingsTitle: "Postavke",
     diagramNote: "Dijagram ostaje na bijeloj pozadini kao u izvozu; mijenja se izgled aplikacije.", fontSize: "Veličina fonta",
@@ -264,11 +282,30 @@ const I18N = {
     storageFull: "Nije moguće spremiti radnu verziju (pohrana je puna); nespremljene izmjene mogu se izgubiti nakon ponovnog pokretanja.", foldGuard: "Skupljeni tekst ne može se izravno uređivati — prvo proširi blok (▸ na rubu uređivača).",
     diskChangedDraftKept: "Datoteka se od nastanka radne verzije promijenila na disku; tvoja nespremljena verzija je zadržana.", themeJson: "Tema (JSON)",
     autoComponentsTitle: "Komponente (automatski)", relationshipHighlighted: "Veza istaknuta u dijagramu.",
+    unsupportedFile: "Nepodržana vrsta datoteke: {name}. Otvori .dsl, .json ili .txt datoteku.",
+    problemsFilter: "Filtar problema", editorLabel: "Uređivač DSL-a",
+    updateDownloadFailedDetail: "Preuzimanje instalacijskog programa nije uspjelo: {detail}",
+    updateDownloadFailedHttp: "Preuzimanje instalacijskog programa nije uspjelo (HTTP {status}).",
+    updateDownloadTimeout: "Preuzimanje instalacijskog programa je isteklo (nema podataka).",
+    updateTooLarge: "Instalacijski program je neočekivano velik; preuzimanje je zaustavljeno.",
+    updateNotInstaller: "Preuzeta datoteka ne izgleda kao instalacijski program (možda stranica s pogreškom).",
+    updateChecksumMismatch: "SHA-256 kontrolni zbroj preuzetog instalacijskog programa ne podudara se; instalacija je zaustavljena.",
+    updateBadInstallerType: "Neočekivana vrsta instalacijskog programa; ažuriranje je zaustavljeno.",
   },
 };
+/** 'cs-CZ' -> 'cs', 'hr-HR' -> 'hr', anything unknown -> 'en'. */
+function normalizeLang(lang) {
+  const primary = String(lang || '').toLowerCase().split(/[-_]/)[0];
+  return I18N[primary] ? primary : 'en';
+}
 let currentLang = 'en';
-try { currentLang = localStorage.getItem('language') || 'en'; } catch {}
-if (!I18N[currentLang]) currentLang = 'en';
+try {
+  const stored = localStorage.getItem('language');
+  // A stored regional locale (cs-CZ) falls back to its language, not
+  // to English; with nothing stored, follow the OS/browser language.
+  currentLang = stored ? normalizeLang(stored)
+    : normalizeLang(navigator.language);
+} catch {}
 function t(key, params) {
   let text = (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
   if (params) {

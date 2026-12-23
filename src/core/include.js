@@ -1,8 +1,10 @@
 'use strict';
 /**
- * Filesystem !include resolver, matching the Java reference:
- * !include <file|directory> — a directory includes every file in it
- * recursively, in alphabetical order, skipping hidden files.
+ * Filesystem !include resolver:
+ * !include <file|directory> — a directory includes every .dsl file in it
+ * recursively, in alphabetical order (other files such as README.md are
+ * ignored; a hidden .hidden.dsl is included). An explicitly named file
+ * is included whatever its extension.
  * Returns fragments with their own base directory so nested !include
  * paths resolve relative to the file that contains them.
  */
@@ -17,7 +19,9 @@ function readInclude(target, seen = new Set(), depth = 0) {
   if (stat.isDirectory()) {
     const fragments = [];
     const entries = fs.readdirSync(target, { withFileTypes: true })
-      .filter(e => !e.name.startsWith('.'))
+      .filter(e => e.isDirectory()
+        ? e.name !== '.git'
+        : /\.dsl$/i.test(e.name))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       fragments.push(...readInclude(path.join(target, entry.name), new Set([...seen, real]), depth + 1));

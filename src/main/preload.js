@@ -10,9 +10,14 @@ contextBridge.exposeInMainWorld('api', {
   watchFile: (filePath) => ipcRenderer.invoke('watch-file', filePath),
   readFilePath: (filePath) => ipcRenderer.invoke('read-file-path', filePath),
   onFileChanged: (callback) => ipcRenderer.on('file-changed', (_e, data) => callback(data)),
+  onDependencyChanged: (callback) => ipcRenderer.on('dependency-changed', (_e, data) => callback(data)),
+  onOpenPath: (callback) => ipcRenderer.on('open-path', (_e, filePath) => callback(filePath)),
+  getRecents: () => ipcRenderer.invoke('get-recents'),
+  rememberRecent: (filePath) => ipcRenderer.invoke('remember-recent', filePath),
+  importRecents: (list) => ipcRenderer.invoke('import-recents', list),
   saveFile: (filePath, content) => ipcRenderer.invoke('save-file', filePath, content),
-  exportDiagram: (format, source, filePath, viewKey) =>
-    ipcRenderer.invoke('export', format, source, filePath, viewKey),
+  exportDiagram: (format, source, filePath, viewKey, manualLayouts) =>
+    ipcRenderer.invoke('export', format, source, filePath, viewKey, manualLayouts),
   saveBinary: (defaultName, base64) => ipcRenderer.invoke('save-binary', defaultName, base64),
   loadExample: (name) => ipcRenderer.invoke('load-example', name),
   getPathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },

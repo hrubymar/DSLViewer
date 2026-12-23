@@ -14,10 +14,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadWorkspaceFile } = require('../src/core/load');
 const { fromStructurizrJson } = require('../src/core/json');
-const { toStructurizrJson } = require('../src/core/workspace');
+const { exportStructurizrJson } = require('../src/core/exporters');
 
 const upstream = process.argv[2] ||
   path.join(__dirname, '..', '..', 'structurizr-analysis', 'structurizr');
+
+// any fixture that throws, a missing upstream checkout, or a JSON
+// round-trip mismatch makes the audit fail (nonzero exit)
+let failures = 0;
+if (!fs.existsSync(upstream)) {
+  console.error(`CHYBA: upstream checkout neexistuje: ${upstream}`);
+  process.exit(1);
+}
 
 function walk(dir, ext, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -50,6 +58,7 @@ for (const file of fixtures) {
       warnings.set(key, (warnings.get(key) || 0) + 1);
     }
   } catch (e) {
+    failures++;
     console.log(`CHYBA ${path.relative(dslRoot, file)}: ${e.message}`);
   }
 }
@@ -66,6 +75,7 @@ const exportRoot = path.join(upstream, 'structurizr-export/src/test/resources');
 for (const dslFile of walk(exportRoot, '.dsl')) {
   const jsonFile = dslFile.replace(/\.dsl$/, '.json');
   if (!fs.existsSync(jsonFile)) continue;
+  try {
   const ours = loadWorkspaceFile(dslFile);
   const golden = fromStructurizrJson(JSON.parse(fs.readFileSync(jsonFile, 'utf8')));
   const ourNames = new Set(ours.model.elements.map(e => e.name));
@@ -81,6 +91,10 @@ for (const dslFile of walk(exportRoot, '.dsl')) {
   if (extra.length) console.log(`  navíc prvky: ${extra.join(', ')}`);
   const missingViews = [...goldenViews].filter(k => !ourViews.has(k));
   if (missingViews.length) console.log(`  chybí pohledy: ${missingViews.join(', ')}`);
+  } catch (e) {
+    failures++;
+    console.log(`${path.basename(dslFile)}: CHYBA ${e.message}`);
+  }
 }
 
 // 3. JSON import + round-trip on upstream workspaces
@@ -92,13 +106,21 @@ const jsonFiles = [
 for (const file of jsonFiles) {
   try {
     const ws = fromStructurizrJson(JSON.parse(fs.readFileSync(file, 'utf8')));
-    const back = fromStructurizrJson(toStructurizrJson(ws));
+    const back = fromStructurizrJson(exportStructurizrJson(ws));
     const same = back.model.elements.length === ws.model.elements.length &&
       back.model.relationships.length === ws.model.relationships.length &&
       back.views.length === ws.views.length;
+    if (!same) failures++;
     console.log(`${path.basename(file)}: ${ws.model.elements.length} prvků, ` +
       `${ws.model.relationships.length} vztahů, ${ws.views.length} pohledů, round-trip ${same ? 'OK' : 'ROZDÍL'}`);
   } catch (e) {
+    failures++;
     console.log(`${path.basename(file)}: CHYBA ${e.message}`);
   }
 }
+if (!fixtures.length && !jsonFiles.length) {
+  console.error('CHYBA: žádné fixture nenalezeny');
+  failures++;
+}
+console.log(`\n## Výsledek: ${failures ? `${failures} selhání` : 'bez selhání'}`);
+process.exitCode = failures ? 1 : 0;

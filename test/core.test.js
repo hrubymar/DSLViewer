@@ -207,13 +207,13 @@ test('phase 3: websequencediagrams, ilograph and theme exporters', () => {
   }`);
   const dynamic = ws.views.find(v => v.type === 'dynamic');
   const wsd = exportWebSequenceDiagrams(ws, dynamic);
-  assert.match(wsd, /participant "User" as user/);
+  assert.match(wsd, /actor "User" as user/);
   assert.match(wsd, /user->sys: 1\. Uses/);
   const ilograph = exportIlograph(ws);
   assert.match(ilograph, /resources:/);
   assert.match(ilograph, /from: "user"/);
   assert.strictEqual(JSON.parse(exportTheme(ws)).elements[0].tag, 'Person');
-  assert.match(exportPlantUml(ws, ws.views[0]), /SHOW_LEGEND\(\)/);
+  assert.match(exportPlantUml(ws, ws.views[0]), /SHOW_LEGEND\(true\)/);
 });
 
 test('phase 4: !docs and !decisions import, expanded inspection', () => {
@@ -474,7 +474,7 @@ test('audit: inspection severity properties and generated keys', () => {
     views { systemLandscape "container-mine" { include * } container s { include * } }
   }`);
   const violations = inspectWorkspace(ws);
-  assert.deepEqual(violations.map(v => v.type), ['model.person.description']);
+  assert.deepEqual(violations.filter(v => v.severity !== 'ignore').map(v => v.type), ['model.person.description']);
   assert.strictEqual(violations[0].severity, 'error');
   assert.ok(Number(ws.properties['structurizr.inspection.ignore']) > 0);
 });

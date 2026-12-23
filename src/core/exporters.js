@@ -1,7 +1,22 @@
 'use strict';
 /** Diagram exporters: Mermaid, PlantUML (C4 + legend), DOT, WebSequenceDiagrams, Ilograph, JSON, theme, DSL. */
 const { resolveView, toStructurizrJson } = require('./workspace');
+const { normalizeStructurizrJsonExport } = require('./json');
 const { renderSvg } = require('./layout');
+
+/** Full Structurizr JSON export (environment/scope/view fidelity fixed). */
+function exportStructurizrJson(workspace) {
+  return normalizeStructurizrJsonExport(workspace, toStructurizrJson(workspace));
+}
+
+/** Group path separator (model property structurizr.groupSeparator). */
+function groupSeparator(workspace) {
+  return (workspace.model.properties || {})['structurizr.groupSeparator'] || '/';
+}
+function splitGroupPath(workspace, group) {
+  const sep = groupSeparator(workspace);
+  return String(group).split(sep).map(x => x.trim()).filter(Boolean);
+}
 
 /** Collision-safe id mapper for one export. */
 function idMapper() {
@@ -46,22 +61,24 @@ function viewTree(workspace, view, resolved) {
   elements.forEach(nodeFor);
   let boundaryNode = null;
   if (boundary && elements.some(e => e.parentId === boundary.id)) {
-    boundaryNode = { kind: 'boundary', element: boundary, name: boundary.name, children: [] };
+    boundaryNode = { kind: 'boundary', element: boundary, name: boundary.name, uid: 0, children: [] };
   }
   const groupNodes = new Map();
+  let nextUid = 1;
   const groupNode = (path, parentNode) => {
     const key = `${parentNode ? parentNode.kind + ':' +
       (parentNode.element ? parentNode.element.id : parentNode.name) : 'root'}|${path}`;
     if (groupNodes.has(key)) return groupNodes.get(key);
-    const segments = String(path).split(/[/:]/).filter(Boolean);
+    const sep = groupSeparator(workspace);
+    const segments = splitGroupPath(workspace, path);
     let current = parentNode;
     let acc = '';
     for (const segment of segments) {
-      acc = acc ? `${acc}/${segment}` : segment;
+      acc = acc ? `${acc}${sep}${segment}` : segment;
       const segKey = `${parentNode ? parentNode.kind + ':' +
         (parentNode.element ? parentNode.element.id : parentNode.name) : 'root'}|${acc}`;
       if (!groupNodes.has(segKey)) {
-        const node = { kind: 'group', name: segment, path: acc, children: [] };
+        const node = { kind: 'group', name: segment, path: acc, uid: nextUid++, children: [] };
         groupNodes.set(segKey, node);
         if (current) current.children.push(node);
       }
@@ -84,7 +101,7 @@ function viewTree(workspace, view, resolved) {
       parentNode = groupNode(e.group, parentNode);
       if (!parentNode) { roots.push(node); continue; }
       if (!baseParent) {
-        const segments = String(e.group).split(/[/:]/).filter(Boolean);
+        const segments = splitGroupPath(workspace, e.group);
         const first = segments.length ? groupNode(segments[0], null) : null;
         if (first && !roots.includes(first)) roots.push(first);
       }
@@ -122,8 +139,8 @@ function exportMermaid(workspace, view) {
       return;
     }
     const title = node.kind === 'element' ? node.element.name : node.name;
-    const id = node.kind === 'element' ? mapId(node.element.id)
-      : mapId(`${node.kind}_${node.path || node.name}`);
+    const id = node.kind === 'element' ? mapId(`subgraph_${node.element.id}`)
+      : mapId(`${node.kind}_${node.uid}_${node.path || node.name}`);
     lines.push(`${indent}subgraph ${id} ["${mermaidText(title)}"]`);
     if (node.kind === 'element') lines.push(nodeLine(node.element, indent + '  '));
     node.children.forEach(child => emit(child, indent + '  '));
@@ -165,10 +182,13 @@ function exportPlantUml(workspace, view) {
   const include = view.type === 'component' ? 'C4_Component'
     : view.type === 'container' ? 'C4_Container'
     : view.type === 'deployment' ? 'C4_Deployment' : 'C4_Context';
+  const direction = directionOf(view, 'TB');
   const lines = [
     '@startuml',
     `!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/${include}.puml`,
     `title ${oneLine(view.title || view.key)}`,
+    (direction === 'LR' || direction === 'RL')
+      ? 'left to right direction' : 'top to bottom direction',
     '',
   ];
   const nodeArgs = (e) => {
@@ -203,7 +223,7 @@ function exportPlantUml(workspace, view) {
       ? (view.type === 'container' || view.type === 'component' || view.type === 'deployment'
         ? 'System_Boundary' : 'Enterprise_Boundary')
       : view.type === 'component' ? 'Container_Boundary' : 'System_Boundary';
-    const id = mapId(`${node.kind}_${node.path || node.name}`);
+    const id = mapId(`${node.kind}_${node.uid}_${node.path || node.name}`);
     lines.push(`${indent}${macro}(${id}, ${q(node.name)}) {`);
     node.children.forEach(child => emit(child, indent + '  '));
     lines.push(`${indent}}`);
@@ -216,7 +236,12 @@ function exportPlantUml(workspace, view) {
     if (r.technology) args.push(q(r.technology));
     lines.push(`Rel(${args.join(', ')})`);
   }
-  lines.push('', 'SHOW_LEGEND()', '@enduml');
+  const legendProp = (view.properties || {})['c4plantuml.legend'] ??
+    (workspace.viewProperties || {})['c4plantuml.legend'] ??
+    ((workspace.configuration || {}).properties || {})['c4plantuml.legend'];
+  const showLegend = legendProp === undefined
+    ? true : String(legendProp).toLowerCase() === 'true';
+  lines.push('', `SHOW_LEGEND(${showLegend})`, '@enduml');
   return lines.join('\n') + '\n';
 }
 
@@ -226,7 +251,8 @@ function exportWebSequenceDiagrams(workspace, view) {
   const mapId = idMapper();
   const lines = [`title ${oneLine(view.title || view.key)}`, ''];
   for (const e of elements) {
-    lines.push(`participant ${q(e.name)} as ${mapId(e.id)}`);
+    const kind = e.type === 'Person' ? 'actor' : 'participant';
+    lines.push(`${kind} ${q(e.name)} as ${mapId(e.id)}`);
   }
   lines.push('');
   const ordered = [...relationships].sort((a, b) =>
@@ -234,21 +260,44 @@ function exportWebSequenceDiagrams(workspace, view) {
   for (const r of ordered) {
     const label = [r.order ? `${r.order}.` : '', oneLine(r.description),
       r.technology ? `[${oneLine(r.technology)}]` : ''].filter(Boolean).join(' ');
-    lines.push(`${mapId(r.sourceId)}->${mapId(r.destinationId)}: ${label}`);
+    const async = r.interactionStyle === 'Asynchronous';
+    const arrow = r.response ? (async ? '-->>' : '-->')
+      : (async ? '->>' : '->');
+    lines.push(`${mapId(r.sourceId)}${arrow}${mapId(r.destinationId)}: ${label}`);
   }
   return lines.join('\n') + '\n';
 }
 
-/** Ilograph export: whole workspace as YAML with a perspective per view. */
+/** Ilograph export: whole workspace as YAML. Perspectives follow
+ *  upstream IlographExporter: "Static Structure", one "Dynamic: …"
+ *  sequence per dynamic view and one "Deployment - <environment>"
+ *  per deployment environment (not one perspective per view). */
 function exportIlograph(workspace) {
   const yaml = (v) => JSON.stringify(String(v ?? ''));
-  const lines = ['resources:'];
+  const lines = [];
+  const imports = (workspace.properties || {})['ilograph.imports'];
+  if (imports) {
+    const entries = String(imports).split(',').map(x => x.trim()).filter(Boolean)
+      .map(x => x.split(':')).filter(parts => parts.length === 2);
+    if (entries.length) {
+      lines.push('imports:');
+      for (const [namespace, from] of entries) {
+        lines.push(`  - from: ${yaml(from.trim())}`);
+        lines.push(`    namespace: ${yaml(namespace.trim())}`);
+      }
+    }
+  }
+  lines.push('resources:');
+  const byId = new Map(workspace.model.elements.map(e => [e.id, e]));
   const emit = (e, indent) => {
     lines.push(`${indent}- id: ${yaml(e.id)}`);
     lines.push(`${indent}  name: ${yaml(e.name)}`);
-    const subtitle = e.technology || e.metadata || e.type;
+    const target = e.instanceOf ? byId.get(e.instanceOf) : null;
+    const subtitle = e.technology || (target && target.technology) ||
+      e.metadata || e.type;
     if (subtitle) lines.push(`${indent}  subtitle: ${yaml(subtitle)}`);
-    if (e.description) lines.push(`${indent}  description: ${yaml(e.description)}`);
+    const description = e.description || (target && target.description) || '';
+    if (description) lines.push(`${indent}  description: ${yaml(description)}`);
     if (e.instanceOf) lines.push(`${indent}  instanceOf: ${yaml(e.instanceOf)}`);
     if (e.environment) lines.push(`${indent}  environment: ${yaml(e.environment)}`);
     if (e.group) lines.push(`${indent}  group: ${yaml(e.group)}`);
@@ -262,32 +311,68 @@ function exportIlograph(workspace) {
       kids.forEach(k => emit(k, indent + '    '));
     }
   };
-  workspace.model.elements.filter(e => !e.parentId).forEach(e => emit(e, '  '));
-  lines.push('perspectives:');
-  const emitPerspective = (name, relationships, notes) => {
-    lines.push(`  - name: ${yaml(name)}`);
-    if (notes) lines.push(`    notes: ${yaml(notes)}`);
+  workspace.model.elements
+    .filter(e => !e.parentId && e.type !== 'Group' && e.type !== 'Deployment Group')
+    .forEach(e => emit(e, '  '));
+
+  const relLabel = (r) => [r.order ? `${r.order}.` : '', r.description,
+    r.technology ? `[${r.technology}]` : ''].filter(Boolean).join(' ');
+  const emitRelations = (relationships) => {
     lines.push('    relations:');
     for (const r of relationships) {
       lines.push(`      - from: ${yaml(r.sourceId)}`);
       lines.push(`        to: ${yaml(r.destinationId)}`);
-      const label = [r.order ? `${r.order}.` : '', r.description,
-        r.technology ? `[${r.technology}]` : ''].filter(Boolean).join(' ');
+      const label = relLabel(r);
       if (label) lines.push(`        label: ${yaml(label)}`);
-      if (r.technology) lines.push(`        technology: ${yaml(r.technology)}`);
+      if (r.technology) lines.push(`        description: ${yaml(r.technology)}`);
       const perspectives = (r.perspectives || [])
         .map(p => `${p.name}: ${p.description || ''}`).join('; ');
       if (perspectives) lines.push(`        notes: ${yaml(perspectives)}`);
     }
   };
-  emitPerspective(workspace.name || 'Model',
-    workspace.model.relationships.filter(r => !r.implied && !r.replicated),
-    workspace.description);
+  lines.push('perspectives:');
+  const staticTypes = ['Person', 'Software System', 'Container', 'Component',
+    'Custom Element'];
+  lines.push(`  - name: ${yaml('Static Structure')}`);
+  if (workspace.description) lines.push(`    notes: ${yaml(workspace.description)}`);
+  emitRelations(workspace.model.relationships.filter(r => {
+    const src = byId.get(r.sourceId);
+    const dst = byId.get(r.destinationId);
+    return src && dst && staticTypes.includes(src.type) &&
+      staticTypes.includes(dst.type) && !r.replicated;
+  }));
   for (const view of workspace.views || []) {
-    if (view.type === 'image') continue;
+    if (view.type !== 'dynamic') continue;
     const resolved = resolveView(workspace, view);
-    emitPerspective(view.title || view.key, resolved.relationships,
-      [view.type, view.environment].filter(Boolean).join(' / '));
+    const scopeName = view.scopeId && byId.get(view.scopeId)
+      ? byId.get(view.scopeId).name : '';
+    lines.push(`  - name: ${yaml(`Dynamic: ${scopeName || view.title || view.key}`)}`);
+    lines.push('    sequence:');
+    const ordered = [...resolved.relationships].sort((a, b) =>
+      String(a.order || '').localeCompare(String(b.order || ''), undefined,
+        { numeric: true }));
+    if (ordered.length) {
+      lines.push(`      start: ${yaml(ordered[0].sourceId)}`);
+      lines.push('      steps:');
+      for (const r of ordered) {
+        lines.push(`        - to: ${yaml(r.destinationId)}`);
+        const label = relLabel(r);
+        if (label) lines.push(`          label: ${yaml(label)}`);
+        if (r.technology) lines.push(`          description: ${yaml(r.technology)}`);
+      }
+    }
+  }
+  const environments = [...new Set(workspace.model.elements
+    .filter(e => e.type === 'Deployment Node' && e.environment)
+    .map(e => e.environment))].sort();
+  for (const environment of environments) {
+    const inEnv = new Set(workspace.model.elements
+      .filter(e => e.environment &&
+        e.environment.toLowerCase() === environment.toLowerCase())
+      .map(e => e.id));
+    lines.push(`  - name: ${yaml(`Deployment - ${environment}`)}`);
+    emitRelations(workspace.model.relationships.filter(r =>
+      inEnv.has(r.sourceId) && inEnv.has(r.destinationId)));
   }
   return lines.join('\n') + '\n';
 }
@@ -323,9 +408,9 @@ function exportDot(workspace, view) {
       return;
     }
     const title = node.kind === 'element' ? node.element.name : node.name;
-    const id = node.kind === 'element' ? mapId(node.element.id)
-      : mapId(`${node.kind}_${node.path || node.name}`);
-    lines.push(`${indent}subgraph cluster_${id} {`,
+    const id = node.kind === 'element' ? mapId(`cluster_${node.element.id}`)
+      : mapId(`cluster_${node.kind}_${node.uid}_${node.path || node.name}`);
+    lines.push(`${indent}subgraph ${id} {`,
       `${indent}  label=${q(title)};`, `${indent}  style=dashed;`);
     if (node.kind === 'element') lines.push(nodeLine(node.element, indent + '  '));
     node.children.forEach(child => emit(child, indent + '  '));
@@ -350,14 +435,45 @@ function exportDsl(workspace) {
   // pre-map every element so references are stable
   elements.forEach(e => mapId(e.id));
   const mapExpression = (item) => {
-    let out = String(item);
-    const ids = elements.map(e => e.id).sort((a, b) => b.length - a.length);
-    for (const id of ids) {
-      if (id === mapId(id)) continue;
-      out = out.split(id).join(mapId(id));
-    }
-    return out;
+    // Single pass over whole identifier tokens only: replacing ids one
+    // by one with split/join cascades (a.b -> a_b, then the existing
+    // a_b -> a_b_2 rewrites the just-inserted text) and also rewrites
+    // substrings of longer identifiers.
+    const byToken = new Map(elements.map(e => [e.id, mapId(e.id)]));
+    return String(item).replace(/[A-Za-z0-9_][A-Za-z0-9_.-]*/g, (token) =>
+      byToken.has(token) ? byToken.get(token) : token);
   };
+  // Documentation has no inline DSL form upstream (only !docs/!decisions
+  // file imports), so preserve it as structured comments instead of
+  // silently dropping it.
+  const documentationLines = (documentation, indent) => {
+    if (!documentation) return;
+    for (const section of documentation.sections || []) {
+      lines.push(`${indent}// documentation section ${q(section.title || '')}` +
+        (section.format ? ` (${section.format})` : ''));
+      for (const line of String(section.content || '').split('\n')) {
+        lines.push(`${indent}// ${line}`);
+      }
+    }
+    for (const decision of documentation.decisions || []) {
+      lines.push(`${indent}// decision ${q(decision.title || '')}` +
+        (decision.status ? ` (${decision.status})` : '') +
+        (decision.date ? ` ${decision.date}` : ''));
+      for (const line of String(decision.content || '').split('\n')) {
+        lines.push(`${indent}// ${line}`);
+      }
+    }
+    for (const image of documentation.images || []) {
+      if (image && (image.name || image.content)) {
+        lines.push(`${indent}// documentation image ${q(image.name || '')}` +
+          (image.content ? ` ${q(image.content)}` : ''));
+      }
+    }
+  };
+  const hasDocumentation = (documentation) => !!(documentation &&
+    ((documentation.sections || []).length ||
+     (documentation.decisions || []).length ||
+     (documentation.images || []).length));
   const propertiesLines = (props, indent) => {
     const entries = Object.entries(props || {})
       .filter(([k]) => k !== 'structurizr.dsl.identifier');
@@ -382,7 +498,38 @@ function exportDsl(workspace) {
     for (const [k, v] of wsProps) lines.push(`        ${q(k)} ${q(v)}`);
     lines.push('    }');
   }
+  const scopeValue = (workspace.workspaceConfiguration || {}).scope ||
+    (workspace.configuration || {}).scope;
+  const visibilityValue = (workspace.workspaceConfiguration || {}).visibility ||
+    (workspace.configuration || {}).visibility;
+  if (scopeValue || visibilityValue) {
+    lines.push('', '    configuration {');
+    if (scopeValue) {
+      const scope = String(scopeValue).toLowerCase().replace(/[\s_-]/g, '');
+      lines.push(`        scope ${scope === 'softwaresystem' ? 'softwaresystem' : scope}`);
+    }
+    if (visibilityValue) {
+      lines.push(`        visibility ${String(visibilityValue).toLowerCase()}`);
+    }
+    lines.push('    }');
+  }
+  if (hasDocumentation(workspace.documentation)) {
+    lines.push('');
+    documentationLines(workspace.documentation, '    ');
+  }
   lines.push('', '    model {');
+  const impliedMode = String(workspace.model.impliedRelationships || '').toLowerCase();
+  const hasImplied = workspace.model.relationships.some(r => r.implied);
+  if (impliedMode === 'unlesssame' || impliedMode.includes('unlesssame')) {
+    lines.push('        !impliedRelationships ' +
+      '"com.structurizr.model.CreateImpliedRelationshipsUnlessSameRelationshipExistsStrategy"');
+  } else if (impliedMode === 'none' || impliedMode === 'false') {
+    // implied relationships present in the model (e.g. from JSON) must
+    // regenerate on reparse, since they are not emitted explicitly
+    lines.push(`        !impliedRelationships ${hasImplied ? 'true' : 'false'}`);
+  } else if (impliedMode) {
+    lines.push('        !impliedRelationships true');
+  }
   if (workspace.model.enterprise) {
     lines.push(`        enterprise ${q(workspace.model.enterprise)}`);
   }
@@ -401,8 +548,12 @@ function exportDsl(workspace) {
     if (e.type.endsWith('Instance')) {
       const kw = e.type === 'Container Instance' ? 'containerInstance' : 'softwareSystemInstance';
       const groups = (e.deploymentGroups || []).join(',');
+      // grammar: <kw> <identifier> [deploymentGroups] [tags]; with tags
+      // but no deployment groups an empty placeholder is required,
+      // otherwise upstream reads the tags as deployment groups
       head = `${idOf(e.id)} = ${kw} ${idOf(e.instanceOf)}` +
-        (groups ? ` ${q(groups)}` : '') + (extraTags ? ` ${q(extraTags)}` : '');
+        (groups ? ` ${q(groups)}` : extraTags ? ' ""' : '') +
+        (extraTags ? ` ${q(extraTags)}` : '');
     } else if (e.type === 'Custom Element') {
       head = `${idOf(e.id)} = element ${q(e.name)} ${q(e.metadata || e.technology || '')} ` +
         `${q(e.description)}` + (extraTags ? ` ${q(extraTags)}` : '');
@@ -414,11 +565,16 @@ function exportDsl(workspace) {
       head = `${idOf(e.id)} = ${keyword[e.type] || 'element'} ${q(e.name)} ${q(e.description)}` +
         (extraTags ? ` ${q(extraTags)}` : '');
     }
-    if (e.type === 'Deployment Node' && e.instances) {
-      head = head.replace(/(deploymentNode "[^"]*" "[^"]*" "[^"]*")/,
-        `$1 ${q(String(e.instances))}`);
+    if (e.type === 'Deployment Node' && e.instances !== undefined &&
+        e.instances !== null && e.instances !== '') {
+      // grammar: deploymentNode <name> [description] [technology]
+      // [tags] [instances] -- instances come after tags, and the tags
+      // position must be present (possibly empty) when instances is
+      if (!extraTags) head += ' ""';
+      head += ` ${q(String(e.instances))}`;
     }
     const hasBlock = kids.length || e.url || e.location ||
+      hasDocumentation(e.documentation) ||
       Object.keys(e.properties || {}).filter(k => k !== 'structurizr.dsl.identifier').length ||
       (e.perspectives || []).length || (e.healthChecks || []).length;
     lines.push(`${indent}${head}${hasBlock ? ' {' : ''}`);
@@ -427,6 +583,7 @@ function exportDsl(workspace) {
       if (e.location) lines.push(`${indent}    location ${q(e.location)}`);
       propertiesLines(e.properties, indent + '    ');
       perspectiveLines(e.perspectives, indent + '    ');
+      documentationLines(e.documentation, indent + '    ');
       for (const hc of e.healthChecks || []) {
         lines.push(`${indent}    healthCheck ${q(hc.name || '')} ${q(hc.url || '')}` +
           (hc.interval ? ` ${hc.interval}` : '') + (hc.timeout ? ` ${hc.timeout}` : ''));
@@ -446,7 +603,7 @@ function exportDsl(workspace) {
       }
     }
     for (const [group, members] of grouped) {
-      const segments = String(group).split(/[/:]/).filter(Boolean);
+      const segments = splitGroupPath(workspace, group);
       segments.forEach((segment, i) => {
         lines.push(`${indent}${'    '.repeat(i)}group ${q(segment)} {`);
       });
@@ -513,19 +670,50 @@ function exportDsl(workspace) {
     } else {
       head.push(q(v.key));
     }
-    if (v.description) head.push(q(v.description));
+    // custom [key] [title] [description] and image <scope> [key] have
+    // no description slot in the position used by other views; put
+    // title/description in the body for those two
+    if (v.description && v.type !== 'custom' && v.type !== 'image') {
+      head.push(q(v.description));
+    }
     lines.push(`        ${head.filter(Boolean).join(' ')} {`);
     if (v.title) lines.push(`            title ${q(v.title)}`);
+    if (v.description && (v.type === 'custom' || v.type === 'image')) {
+      lines.push(`            description ${q(v.description)}`);
+    }
     if (workspace.defaultViewKey && workspace.defaultViewKey === v.key) {
       lines.push('            defaultView');
     }
     if (v.type === 'image') {
-      const contentType = v.contentType || v.imageType || 'image';
-      if (v.content || v.imageSource) {
-        lines.push(`            ${contentType} ${q(v.content || v.imageSource)}`);
+      // contentType from JSON is a MIME type (image/png), not a DSL
+      // keyword; the keyword is plantuml|mermaid|kroki|image
+      const keyword = ['plantuml', 'mermaid', 'kroki', 'image']
+        .includes(String(v.imageType || '').toLowerCase())
+        ? String(v.imageType).toLowerCase()
+        : ['plantuml', 'mermaid', 'kroki', 'image']
+          .includes(String(v.contentType || '').toLowerCase())
+          ? String(v.contentType).toLowerCase() : 'image';
+      const content = v.content || v.imageSource || '';
+      const emitContent = (kw, value) => {
+        if (!value) return;
+        const text = String(value);
+        if (text.includes('\n') && !text.includes('\"\"\"')) {
+          lines.push(`            ${kw} \"\"\"`);
+          text.split('\n').forEach(line => lines.push(`                ${line}`));
+          lines.push('                \"\"\"');
+        } else {
+          lines.push(`            ${kw} ${q(text)}`);
+        }
+      };
+      if (keyword === 'kroki' && content && !content.includes('\n')) {
+        const m = String(content).match(/^(\S+)\s+([\s\S]+)$/);
+        if (m) lines.push(`            kroki ${m[1]} ${q(m[2])}`);
+        else emitContent('kroki', content);
+      } else {
+        emitContent(keyword, content);
       }
-      if (v.contentLight) lines.push(`            light ${q(v.contentLight)}`);
-      if (v.contentDark) lines.push(`            dark ${q(v.contentDark)}`);
+      if (v.contentLight) emitContent('light', v.contentLight);
+      if (v.contentDark) emitContent('dark', v.contentDark);
     } else if (v.type === 'dynamic') {
       for (const r of v.dynamicRelationships || []) {
         if (r.invalid) continue;
@@ -565,9 +753,15 @@ function exportDsl(workspace) {
     }
     propertiesLines(v.properties, '            ');
     if (v.autoLayout) {
-      lines.push(`            autoLayout ${v.autoLayout.direction}` +
-        (v.autoLayout.rankSeparation !== undefined ? ` ${v.autoLayout.rankSeparation}` : '') +
-        (v.autoLayout.nodeSeparation !== undefined ? ` ${v.autoLayout.nodeSeparation}` : ''));
+      const al = v.autoLayout;
+      let line = `            autoLayout ${al.direction || 'lr'}`;
+      if (al.rankSeparation !== undefined || al.nodeSeparation !== undefined ||
+          al.edgeSeparation !== undefined || al.vertices !== undefined) {
+        line += ` ${al.rankSeparation ?? 300} ${al.nodeSeparation ?? 300}` +
+          ` ${al.edgeSeparation ?? 300}`;
+        if (al.vertices !== undefined) line += ` ${al.vertices ? 'true' : 'false'}`;
+      }
+      lines.push(line);
     }
     lines.push('        }');
   }
@@ -620,11 +814,12 @@ const FORMATS = {
   ilograph: { ext: 'yaml', mime: 'text/yaml', perView: false, fn: exportIlograph },
   theme: { ext: 'json', mime: 'application/json', perView: false, fn: exportTheme },
   json: { ext: 'json', mime: 'application/json', perView: false,
-          fn: (ws) => JSON.stringify(toStructurizrJson(ws), null, 2) + '\n' },
+          fn: (ws) => JSON.stringify(exportStructurizrJson(ws), null, 2) + '\n' },
   dsl: { ext: 'dsl', mime: 'text/plain', perView: false, fn: exportDsl },
 };
 
 module.exports = {
   exportMermaid, exportPlantUml, exportDot, exportDsl,
   exportWebSequenceDiagrams, exportIlograph, exportTheme, FORMATS,
+  exportStructurizrJson,
 };

@@ -55,8 +55,36 @@ function stripComments(text) {
   return out.join('');
 }
 
+/** Spans [start, end) of string literals, so definitions/relationships
+ *  mentioned inside descriptions never become ghost elements. */
+function stringSpans(text) {
+  const spans = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith('"""', i)) {
+      const end = text.indexOf('"""', i + 3);
+      const stop = end === -1 ? text.length : end + 3;
+      spans.push([i, stop]);
+      i = stop;
+    } else if (text[i] === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"' && text[j] !== '\n') {
+        if (text[j] === '\\') j++;
+        j++;
+      }
+      spans.push([i, Math.min(j + 1, text.length)]);
+      i = j + 1;
+    } else {
+      i++;
+    }
+  }
+  return spans;
+}
+
 function scanDslSource(source) {
   const text = stripComments(String(source || ''));
+  const spans = stringSpans(text);
+  const inString = (index) => spans.some(([a, b]) => index > a && index < b);
   const elements = [];
   const byQualified = new Map();
   const views = [];
@@ -90,31 +118,39 @@ function scanDslSource(source) {
     return id;
   };
 
+  let lineOffset = 0;
   for (const line of text.split('\n')) {
     const include = line.match(/^\s*!include\s+(?:"([^"]+)"|(\S+))/i);
-    if (include) includes.push(include[1] || include[2]);
+    if (include && !inString(lineOffset + line.indexOf('!'))) {
+      includes.push(include[1] || include[2]);
+    }
 
     // Collect events on this line in source order: definitions, view
     // starts, special blocks and braces (braces inside strings ignored).
     const events = [];
     const noStrings = line.replace(/"[^"]*"/g, (s) => ' '.repeat(s.length));
     for (let i = 0; i < noStrings.length; i++) {
-      if (noStrings[i] === '{' || noStrings[i] === '}') {
+      if ((noStrings[i] === '{' || noStrings[i] === '}') &&
+          !inString(lineOffset + i)) {
         events.push({ index: i, kind: noStrings[i] });
       }
     }
     for (const m of line.matchAll(blockRe)) {
+      if (inString(lineOffset + m.index)) continue;
       events.push({ index: m.index, kind: 'block', name: m[1].toLowerCase() });
     }
     for (const m of line.matchAll(defRe)) {
+      if (inString(lineOffset + m.index)) continue;
       events.push({ index: m.index, kind: 'def', id: m[1], type: m[2], name: m[3] || m[4] || m[1] });
     }
     for (const m of line.matchAll(anonRe)) {
       // `id = type "Name"` is a named definition, not an anonymous one
       if (/=\s*$/.test(line.slice(0, m.index + m[1].length))) continue;
+      if (inString(lineOffset + m.index + m[1].length)) continue;
       events.push({ index: m.index + m[1].length, kind: 'anon', type: m[2], name: m[3] });
     }
     for (const m of line.matchAll(viewRe)) {
+      if (inString(lineOffset + m.index)) continue;
       events.push({ index: m.index, kind: 'view', type: m[1], args: m[2] });
     }
     events.sort((a, b) => a.index - b.index);
@@ -159,6 +195,7 @@ function scanDslSource(source) {
         pendingId = null;
       }
     }
+    lineOffset += line.length + 1;
   }
 
   // Relationships: resolve short endpoints to qualified ids when the
@@ -179,6 +216,7 @@ function scanDslSource(source) {
   const relRe = /\b([A-Za-z_][\w.-]*)\s*->\s*([A-Za-z_][\w.-]*)\s*(?:"([^"]*)")?/g;
   let i = 0;
   for (const m of text.matchAll(relRe)) {
+    if (inString(m.index)) continue;
     // `include a -> b` / `exclude a -> b` in a view is not a relationship
     const lineStart = text.lastIndexOf('\n', m.index) + 1;
     if (/\b(include|exclude)\b[^}]*$/.test(text.slice(lineStart, m.index))) continue;

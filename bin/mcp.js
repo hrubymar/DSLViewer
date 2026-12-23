@@ -37,6 +37,7 @@ async function callTool(name, args = {}) {
   if (name === 'export_view') {
     const format = FORMATS[String(args.format).toLowerCase()];
     if (!format) throw new Error(`Unknown format: ${args.format}`);
+    if (!format.perView) return await format.fn(ws);
     let view;
     if (args.view !== undefined && args.view !== null && args.view !== '') {
       view = ws.views.find(v => v.key === args.view);
@@ -47,14 +48,20 @@ async function callTool(name, args = {}) {
       view = ws.views[0];
     }
     if (!view) throw new Error('Workspace has no views');
-    return format.perView ? await format.fn(ws, view) : await format.fn(ws);
+    return await format.fn(ws, view);
   }
   throw new Error(`Unknown tool: ${name}`);
 }
 
  process.stdout.on('error', () => process.exit(0));
 const rl = readline.createInterface({ input: process.stdin });
-rl.on('line', async line => {
+// handle requests sequentially so responses are written in request
+// order even when a slow export (SVG layout) precedes a fast ping
+let queue = Promise.resolve();
+rl.on('line', line => {
+  queue = queue.then(() => handleLine(line)).catch(() => {});
+});
+async function handleLine(line) {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   if (!msg || typeof msg !== 'object') return;
@@ -77,4 +84,4 @@ rl.on('line', async line => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id,
       error: { code: -32601, message: `Method not found: ${msg.method}` } }) + '\n');
   }
-});
+}

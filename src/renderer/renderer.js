@@ -198,6 +198,7 @@ function currentLineIndex() {
   return editor.value.slice(0, editor.selectionStart || 0).split('\n').length - 1;
 }
 function updateHighlight() {
+  if ($('main').dataset.layout === 'diagram') return;
   const visible = visibleLines();
   const highlighted = highlightDsl(editor.value, editorDecorations()).split('\n');
   const current = currentLineIndex();
@@ -225,16 +226,32 @@ function scheduleHighlight() {
 }
 
 // ------------------------------------------------------ recent files
+// Recent files are owned by the main process (it only accepts paths it
+// handed out itself); the renderer keeps a display copy.
+let recentCache = [];
 function rememberRecent(filePath) {
   if (!filePath) return;
-  let recent = [];
-  try { recent = JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch {}
-  recent = [filePath, ...recent.filter(f => f !== filePath)].slice(0, 10);
-  lsSet('recentFiles', JSON.stringify(recent));
+  recentCache = [filePath, ...recentCache.filter(f => f !== filePath)].slice(0, 10);
   renderRecent();
+  if (window.api.rememberRecent) {
+    window.api.rememberRecent(filePath).then(list => {
+      if (Array.isArray(list)) { recentCache = list; renderRecent(); }
+    }).catch(() => {});
+  }
 }
-function recentFiles() {
-  try { return JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch { return []; }
+function recentFiles() { return recentCache; }
+async function loadRecents() {
+  try {
+    let legacy = [];
+    try { legacy = JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch {}
+    if (legacy.length && window.api.importRecents) {
+      recentCache = await window.api.importRecents(legacy);
+      try { localStorage.removeItem('recentFiles'); } catch {}
+    } else if (window.api.getRecents) {
+      recentCache = await window.api.getRecents();
+    }
+  } catch {}
+  renderRecent();
 }
 function renderRecent() {
   const recent = recentFiles();
@@ -358,16 +375,37 @@ function visibleLines() {
 let lastValidDisplay = '';
 function renderEditorDisplay() {
   const visible = visibleLines();
+  // Preserve cursor + scroll across the rewrite (fold toggles etc.).
+  const selStart = editor.selectionStart || 0;
+  const selEnd = editor.selectionEnd || 0;
+  const scrollTop = editor.scrollTop;
+  const scrollLeft = editor.scrollLeft;
   editor.value = visible.map(v => v.text).join('\n');
   lastValidDisplay = editor.value;
+  const clampPos = (pos) => Math.min(pos, editor.value.length);
+  try { editor.setSelectionRange(clampPos(selStart), clampPos(selEnd)); } catch {}
+  editor.scrollTop = scrollTop;
+  editor.scrollLeft = scrollLeft;
   renderGutter(visible);
   updateHighlight();
 }
 function unfoldAll() {
   if (!foldedStarts.size) return;
+  // Map the cursor from folded coordinates to the unfolded text so
+  // unfolding does not throw the user back to a random offset.
+  const visible = visibleLines();
+  const before = editor.value.slice(0, editor.selectionStart || 0);
+  const lineIndex = before.split('\n').length - 1;
+  const column = before.length - (before.lastIndexOf('\n') + 1);
+  const origLine = visible[lineIndex] ? visible[lineIndex].orig : lineIndex + 1;
   getEditorSource();
   foldedStarts = new Set();
   renderEditorDisplay();
+  const lines = editor.value.split('\n');
+  const offset = lines.slice(0, origLine - 1)
+    .reduce((sum, l) => sum + l.length + 1, 0) +
+    Math.min(column, (lines[origLine - 1] || '').length);
+  try { editor.setSelectionRange(offset, offset); } catch {}
 }
 /**
  * Guard against corrupting the source by editing/deleting a folded
@@ -402,9 +440,12 @@ function setEditorSource(content) {
 /**
  * Reconstruct the full source from the possibly folded display text,
  * without mutating the editor (safe to call on every keystroke).
+ * Also returns where each fold starts in the reconstructed source, so
+ * structural edits (adding/removing lines) while folded keep the fold
+ * state instead of unfolding everything and losing the cursor.
  */
-function reconstructSource() {
-  if (!foldedStarts.size) return editor.value;
+function reconstructWithFolds() {
+  if (!foldedStarts.size) return { source: editor.value, foldedStarts: new Set() };
   const visible = visibleLines();
   const edited = editor.value.split('\n');
   const fullLines = fullSource.split('\n');
@@ -414,37 +455,69 @@ function reconstructSource() {
       if (v.folded) text = text.replace(/\s*… \(\d+\) \}\s*$/, '');
       fullLines[v.orig - 1] = text;
     });
-    return fullLines.join('\n');
+    return { source: fullLines.join('\n'), foldedStarts: new Set(foldedStarts) };
   }
-  // lines added/removed while folded: expand placeholders back
+  // Lines added/removed while folded: expand placeholders back and
+  // remap each fold to its new start line in the expanded source.
   const out = [];
+  const newFoldedStarts = new Set();
   let foldIndex = 0;
   const foldedList = visible.filter(v => v.folded);
   for (const line of edited) {
     const placeholder = line.match(/^(.*?)\s*… \(\d+\) \}\s*$/);
     if (placeholder && foldIndex < foldedList.length) {
       const v = foldedList[foldIndex++];
+      newFoldedStarts.add(out.length + 1);
       out.push(placeholder[1]);
       for (let o = v.orig + 1; o <= v.foldEnd; o++) out.push(fullLines[o - 1]);
     } else {
       out.push(line);
     }
   }
-  return out.join('\n');
+  return { source: out.join('\n'), foldedStarts: newFoldedStarts };
+}
+function reconstructSource() {
+  return reconstructWithFolds().source;
 }
 function getEditorSource() {
-  const reconstructed = reconstructSource();
-  const lineCountChanged = foldedStarts.size &&
-    editor.value.split('\n').length !== visibleLines().length;
-  fullSource = reconstructed;
-  if (lineCountChanged) {
-    // unfold to stay safe after structural edits while folded
+  if (!foldedStarts.size) {
+    fullSource = editor.value;
+    return fullSource;
+  }
+  const oldVisible = visibleLines();
+  const before = editor.value.slice(0, editor.selectionStart || 0);
+  const cursorLine = before.split('\n').length - 1;
+  const cursorColumn = before.length - (before.lastIndexOf('\n') + 1);
+  const cursorOrig = oldVisible[cursorLine] ? oldVisible[cursorLine].orig : cursorLine + 1;
+  const { source, foldedStarts: remapped } = reconstructWithFolds();
+  const lineCountChanged = editor.value.split('\n').length !== oldVisible.length;
+  fullSource = source;
+  foldedStarts = remapped;
+  // The remapped folds must reproduce exactly what is on screen. An
+  // edit that changes brace balance can invalidate fold ranges; only
+  // then fall back to unfolding (source stays intact, cursor mapped).
+  const nowVisible = visibleLines();
+  const edited = editor.value.split('\n');
+  const consistent = nowVisible.length === edited.length &&
+    nowVisible.every((v, i) => v.text === edited[i]);
+  if (!consistent) {
     foldedStarts = new Set();
     renderEditorDisplay();
+    const lines = editor.value.split('\n');
+    const offset = lines.slice(0, cursorOrig - 1)
+      .reduce((sum, l) => sum + l.length + 1, 0) +
+      Math.min(cursorColumn, (lines[cursorOrig - 1] || '').length);
+    try { editor.setSelectionRange(offset, offset); } catch {}
+  } else if (lineCountChanged) {
+    // Keep folds (remapped to the new line numbers) and leave the
+    // editor text/cursor untouched; only the gutter numbers change.
+    lastValidDisplay = editor.value;
+    renderGutter();
   }
   return fullSource;
 }
 function renderGutter(visible) {
+  if ($('main').dataset.layout === 'diagram') return;
   const gutter = $('gutter');
   const currentOrig = (visibleLines()[currentLineIndex()] || {}).orig;
   gutter.innerHTML = (visible || visibleLines()).map(v => {
@@ -568,10 +641,11 @@ function renderProblems() {
   statusBtn.innerHTML =
     (errors ? `<span class="err-count">● ${errors}</span> ` : '') +
     (warnings ? `<span class="warn-count">▲ ${warnings}</span>` : '');
+  if (panel.classList.contains('collapsed')) return; // counts only
   const shown = problemsItems.filter(i =>
     problemsFilter === 'all' || i.severity === problemsFilter);
   $('problems-list').innerHTML = shown.map(i => {
-    const label = `[${i.severity}] ${i.line ? t('lineLabel', { line: i.line }) : ''}${i.message}`;
+    const label = `[${i.severity === 'error' ? t('errorWord') : t('warningWord')}] ${i.line ? t('lineLabel', { line: i.line }) : ''}${i.message}`;
     return i.line
       ? `<button class="problem-item ${i.severity}" data-problem-line="${i.line}">${escapeHtml(label)}</button>`
       : `<div class="problem-item ${i.severity}">${escapeHtml(label)}</div>`;
@@ -726,6 +800,8 @@ async function showView() {
   updateMinimap();
 }
 function applyZoom() {
+  if (!Number.isFinite(zoom) || zoom <= 0) zoom = 1;
+  zoom = Math.min(4, Math.max(0.1, zoom));
   const diagram = $('diagram');
   diagram.style.transform = `scale(${zoom})`;
   // The layout box must match the scaled size, otherwise the scrollable
@@ -744,13 +820,22 @@ function applyZoom() {
   $('zoom-level').textContent = `${Math.round(zoom * 100)} %`;
   updateMinimapViewport();
 }
+let pendingZoomFit = false;
 function zoomFit() {
   const svg = $('diagram').querySelector('svg');
   if (!svg) return;
   const viewport = $('diagram-viewport');
+  // Editor-only mode: the viewport has no size and the naive formula
+  // produced a negative zoom. Defer until the diagram is visible.
+  if (viewport.clientWidth < 60 || viewport.clientHeight < 60) {
+    pendingZoomFit = true;
+    return;
+  }
+  pendingZoomFit = false;
   const w = Number(svg.getAttribute('width')) || 800;
   const h = Number(svg.getAttribute('height')) || 500;
-  zoom = Math.min((viewport.clientWidth - 30) / w, (viewport.clientHeight - 30) / h, 1.4);
+  zoom = Math.min(1.4, Math.max(0.1,
+    Math.min((viewport.clientWidth - 30) / w, (viewport.clientHeight - 30) / h)));
   applyZoom();
 }
 
@@ -776,9 +861,23 @@ async function open() {
   try { file = await window.api.openFile(); }
   catch (e) { setStatus(`<span class="err">${escapeHtml(t('cannotOpenFile', { error: e.message }))}</span>`); return; }
   if (!file) return;
+  if (file.unsupported) {
+    setStatus(`<span class="err">${escapeHtml(file.message || t('unsupportedFile', { name: file.filePath }))}</span>`);
+    return;
+  }
   await adoptFile(file.filePath, file.content);
 }
+let saveInFlight = false;
 async function save(as) {
+  if (saveInFlight) return; // Ctrl+S spam must not race two writes/dialogs
+  saveInFlight = true;
+  try {
+    await saveOnce(as);
+  } finally {
+    saveInFlight = false;
+  }
+}
+async function saveOnce(as) {
   const snapshot = getEditorSource();
   let target;
   try { target = await window.api.saveFile(as ? null : currentFile, snapshot); }
@@ -800,7 +899,7 @@ async function save(as) {
 }
 $('btn-open').addEventListener('click', open);
 $('btn-save').addEventListener('click', () => save(false));
-async function loadExample(name) {
+async function loadExample(name, viewKey) {
   if (!confirmDiscard()) return;
   const example = await window.api.loadExample(name);
   currentFile = null;
@@ -814,6 +913,7 @@ async function loadExample(name) {
   lastSavedContent = example.content;
   baseContentHash = hashContent(example.content);
   setDirty(false);
+  if (viewKey) currentViewKey = viewKey;
   persistDraft();
   await parse();
   zoomFit();
@@ -853,8 +953,9 @@ document.addEventListener('click', (e) => {
 });
 
 async function exportPng() {
-  const view = currentViews.find(v => v.key === currentViewKey);
-  if (!view) return;
+  let view = currentViews.find(v => v.key === currentViewKey);
+  if (view && !view.svg) { await showView(); view = currentViews.find(v => v.key === currentViewKey); }
+  if (!view || !view.svg) return;
   const blob = new Blob([view.svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const img = new Image();
@@ -877,7 +978,7 @@ async function doExport(format) {
   if (!format) return;
   try {
     if (format === 'png') { await exportPng(); return; }
-    const saved = await window.api.exportDiagram(format, getEditorSource(), currentFile, currentViewKey);
+    const saved = await window.api.exportDiagram(format, getEditorSource(), currentFile || currentExamplePath, currentViewKey, manualLayoutsForCurrentFile());
     if (saved) setStatus(escapeHtml(t('exportedTo', { path: saved })));
   } catch (e) {
     setStatus(`<span class="err">${escapeHtml(t('exportFailed', { error: e.message }))}</span>`);
@@ -903,6 +1004,7 @@ function setSidebarVisible(visible) {
   $('sidebar').hidden = !visible;
   $('activity-explorer').classList.toggle('active', visible);
   lsSet('sidebarVisible', visible ? '1' : '0');
+  if (visible) renderFileTree();
 }
 function toggleSidebar() {
   if ($('sidebar').hidden && !folderData) { openFolder(); return; }
@@ -910,25 +1012,42 @@ function toggleSidebar() {
 }
 
 
+// Ancestor chains cached per model object: rebuilding the id map on
+// every call made cross-highlighting freeze (~seconds) on large models.
+let ancestorCacheModel = null;
+let ancestorCache = new Map(); // id -> {list, set}
 function elementAncestors(id) {
-  const byId = new Map(currentModel.elements.map(e => [e.id, e]));
-  const out = [];
-  let cur = byId.get(id);
-  const seen = new Set();
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    if (cur.parentId) { out.push(cur.parentId); cur = byId.get(cur.parentId); }
-    else if (cur.instanceOf) { out.push(cur.instanceOf); cur = byId.get(cur.instanceOf); }
-    else break;
+  if (ancestorCacheModel !== currentModel) {
+    ancestorCacheModel = currentModel;
+    ancestorCache = new Map();
+    const byId = new Map(currentModel.elements.map(e => [e.id, e]));
+    for (const e of currentModel.elements) {
+      const list = [];
+      let cur = e;
+      const seen = new Set();
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (cur.parentId) { list.push(cur.parentId); cur = byId.get(cur.parentId); }
+        else if (cur.instanceOf) { list.push(cur.instanceOf); cur = byId.get(cur.instanceOf); }
+        else break;
+      }
+      ancestorCache.set(e.id, { list, set: new Set(list) });
+    }
   }
-  return out;
+  const entry = ancestorCache.get(id);
+  return entry ? entry.list : [];
+}
+function ancestorSet(id) {
+  elementAncestors(id); // ensure cache is built for the current model
+  const entry = ancestorCache.get(id);
+  return entry ? entry.set : new Set();
 }
 /** True when `visibleId` in a diagram represents `elementId` (itself,
  *  an ancestor, or the element an instance stands for) or vice versa. */
 function represents(visibleId, elementId) {
   return visibleId === elementId ||
-    elementAncestors(elementId).includes(visibleId) ||
-    elementAncestors(visibleId).includes(elementId);
+    ancestorSet(elementId).has(visibleId) ||
+    ancestorSet(visibleId).has(elementId);
 }
 function viewContainsElement(view, id) {
   return (view.memberElements || []).includes(id) ||
@@ -995,7 +1114,8 @@ function modelMatchesQuery(query) {
 }
 function renderModelSections(file, matchingViews, query) {
   const hl = panelHighlights();
-  const nameOf = (id) => (currentModel.elements.find(e => e.id === id) || {}).name || id;
+  const nameById = new Map(currentModel.elements.map(e => [e.id, e.name]));
+  const nameOf = (id) => nameById.get(id) || id;
   const section = (key, label, shown, total, body) => {
     const collapsed = collapsedSections.has(key) && !query;
     const count = shown === total ? `${total}` : `${shown}/${total}`;
@@ -1051,9 +1171,25 @@ function renderModelSections(file, matchingViews, query) {
     + '</div>';
 }
 
+/**
+ * Node in the current diagram that stands for `id`: the element
+ * itself, its nearest visible ancestor/instance target, or a visible
+ * descendant representing it. Represented elements must still scroll
+ * into view (to their representative) instead of doing nothing.
+ */
+function findRepresentativeNode(id) {
+  const nodes = [...$('diagram').querySelectorAll('.node')];
+  const exact = nodes.find(n => n.dataset.id === id);
+  if (exact) return exact;
+  const ancestors = elementAncestors(id); // nearest first
+  for (const ancestorId of ancestors) {
+    const node = nodes.find(n => n.dataset.id === ancestorId);
+    if (node) return node;
+  }
+  return nodes.find(n => ancestorSet(n.dataset.id).has(id)) || null;
+}
 async function revealElementInDiagram(id) {
-  const inCurrent = () => $('diagram').querySelector(`.node[data-id="${CSS.escape(id)}"]`);
-  if (!inCurrent()) {
+  if (!findRepresentativeNode(id)) {
     const view = currentViews.find(v => viewContainsElement(v, id));
     if (view) {
       currentViewKey = view.key;
@@ -1063,13 +1199,13 @@ async function revealElementInDiagram(id) {
   selectedElementId = id;
   selectedRelationshipId = null;
   applySelection();
-  const node = inCurrent();
+  const node = findRepresentativeNode(id);
   if (node) node.scrollIntoView({ block: 'center', inline: 'center' });
   return !!node;
 }
 function renderModelPanel() {
   const tree = $('model-tree');
-  if (!tree) return;
+  if (!tree || $('model-panel').hidden) return; // don't render hidden panels
   const scrollTop = tree.scrollTop;
   const query = ($('model-search').value || '').trim().toLowerCase();
   const file = { filePath: currentFile };
@@ -1160,6 +1296,7 @@ function setModelPanelVisible(visible) {
 }
 
 function renderFileTree() {
+  if ($('sidebar').hidden) return; // rendered when shown again
   const tree = $('file-tree');
   const scrollTop = tree.scrollTop;
   const query = $('folder-search').value.trim().toLowerCase();
@@ -1227,21 +1364,23 @@ function renderFileTree() {
 }
 
 async function openFolderFile(filePath, viewKey) {
-  if (!filePath) return;
+  if (!filePath) return false;
   // Clicking another view of the already-open file switches in memory:
   // no re-read, no discard prompt, unsaved edits stay put.
   if (filePath === currentFile) {
     if (viewKey) await switchViewInMemory(viewKey);
     else { renderFileTree(); renderModelPanel(); }
-    return;
+    return true;
   }
-  if (!confirmDiscard()) return;
+  if (!confirmDiscard()) return false;
   try {
     const file = await window.api.readFolderFile(filePath);
     await adoptFile(file.filePath, file.content, viewKey);
     renderFileTree();
+    return true;
   } catch (e) {
     setStatus(`<span class="err">${escapeHtml(t('cannotOpenFile', { error: e.message }))}</span>`);
+    return false;
   }
 }
 
@@ -1558,6 +1697,36 @@ window.api.onFileChanged(async ({ filePath, content }) => {
   setStatus(escapeHtml(t('autoReloaded', { path: filePath })));
 });
 
+// An included file changed on disk: re-parse (main invalidates its
+// parse cache by dependency signature) and refresh the folder tree.
+if (window.api.onDependencyChanged) {
+  window.api.onDependencyChanged(async () => {
+    await parse();
+    if (folderData) {
+      const data = await window.api.rescanFolder();
+      if (data) { folderData = data; renderFileTree(); }
+    }
+  });
+}
+// File association / second instance: open the path the OS handed us.
+if (window.api.onOpenPath) {
+  window.api.onOpenPath(async (filePath) => {
+    if (!filePath || filePath === currentFile) return;
+    if (!confirmDiscard()) return;
+    try {
+      const file = await window.api.readFilePath(filePath);
+      hideWelcome();
+      await adoptFile(file.filePath, file.content);
+    } catch (err) {
+      setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
+    }
+  });
+}
+window.addEventListener('beforeunload', () => {
+  clearTimeout(draftTimer);
+  persistDraft();
+});
+
 // ------------------------------------------------------------- settings
 const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
@@ -1608,7 +1777,9 @@ $('btn-settings-install').addEventListener('click', async () => {
     $('btn-settings-install').hidden = true;
   } catch (e) {
     $('btn-settings-install').disabled = false;
+    $('btn-install-update').disabled = false;
     $('settings-update-status').textContent = t('updateFailed', { error: e.message });
+    $('update-text').textContent = t('updateFailed', { error: e.message });
   }
 });
 applyTheme();
@@ -1627,6 +1798,15 @@ function updateStatusMessage(status) {
 }
 window.api.onUpdateStatus((status) => {
   const versionStatus = $('settings-update-status');
+  if (status.status !== 'update-available') {
+    // No stale banner/button from an earlier check may survive a
+    // later up-to-date/error result.
+    updateAvailable = false;
+    updateVersion = null;
+    $('update-banner').hidden = true;
+    $('btn-settings-install').hidden = true;
+    renderStatusVersion();
+  }
   if (status.status === 'update-available') {
     versionStatus.textContent = t('updateAvailable',
       { latest: status.latestVersion, current: status.currentVersion }) +
@@ -1673,7 +1853,9 @@ $('btn-install-update').addEventListener('click', async () => {
     $('btn-install-update').style.display = 'none';
   } catch (e) {
     $('btn-install-update').disabled = false;
+    $('btn-settings-install').disabled = false;
     $('update-text').textContent = t('updateFailed', { error: e.message });
+    $('settings-update-status').textContent = t('updateFailed', { error: e.message });
   }
 });
 
@@ -1717,7 +1899,12 @@ function setLayoutMode(mode) {
     $(`layout-${m}`).classList.toggle('active', m === mode);
   }
   lsSet('layoutMode', mode);
-  if (mode !== 'editor') requestAnimationFrame(() => { applyZoom(); });
+  if (mode !== 'diagram') { renderGutter(); updateHighlight(); }
+  if (mode !== 'editor') {
+    requestAnimationFrame(() => {
+      if (pendingZoomFit) zoomFit(); else applyZoom();
+    });
+  }
 }
 for (const m of ['editor', 'split', 'diagram']) {
   $(`layout-${m}`).addEventListener('click', () => setLayoutMode(m));
@@ -1749,6 +1936,7 @@ $('problems-toggle').addEventListener('click', () => {
   panel.classList.toggle('collapsed');
   $('problems-arrow').textContent =
     panel.classList.contains('collapsed') ? '▸' : '▾';
+  if (!panel.classList.contains('collapsed')) renderProblems();
 });
 document.querySelectorAll('[data-problems-filter]').forEach(btn =>
   btn.addEventListener('click', () => {
@@ -1760,6 +1948,7 @@ document.querySelectorAll('[data-problems-filter]').forEach(btn =>
 $('status-problems').addEventListener('click', () => {
   $('problems').hidden = false;
   $('problems').classList.remove('collapsed');
+  renderProblems();
 });
 $('status-version').addEventListener('click', () => openSettings('version'));
 function renderStatusVersion() {
@@ -1937,7 +2126,7 @@ editor.addEventListener('click', (e) => {
   panelSelection = { kind: 'element', id: element.id };
   applySelection();
   renderModelPanel();
-  const node = $('diagram').querySelector(`.node[data-id="${CSS.escape(element.id)}"]`);
+  const node = findRepresentativeNode(element.id);
   if (node) {
     node.scrollIntoView({ block: 'center', inline: 'center' });
     setStatus(escapeHtml(t('elementHighlighted', { id: element.id })));
@@ -2002,10 +2191,12 @@ let viewHistoryIndex = -1;
 let historyNavigating = false;
 function recordViewHistory() {
   if (!currentViewKey || historyNavigating) return;
+  const entry = { file: currentFile, example: currentExampleName, key: currentViewKey };
   const current = viewHistory[viewHistoryIndex];
-  if (current && current.key === currentViewKey && current.file === currentFile) return;
+  if (current && current.key === entry.key && current.file === entry.file &&
+      current.example === entry.example) return;
   viewHistory = viewHistory.slice(0, viewHistoryIndex + 1);
-  viewHistory.push({ file: currentFile, key: currentViewKey });
+  viewHistory.push(entry);
   viewHistoryIndex = viewHistory.length - 1;
   updateHistoryButtons();
 }
@@ -2014,22 +2205,32 @@ function updateHistoryButtons() {
   $('btn-view-forward').disabled = viewHistoryIndex >= viewHistory.length - 1;
 }
 async function navigateHistory(delta) {
-  const target = viewHistory[viewHistoryIndex + delta];
+  const targetIndex = viewHistoryIndex + delta;
+  const target = viewHistory[targetIndex];
   if (!target) return;
-  viewHistoryIndex += delta;
   historyNavigating = true;
+  let arrived = false;
   try {
     if (target.file && target.file !== currentFile) {
-      await openFolderFile(target.file, target.key);
+      arrived = await openFolderFile(target.file, target.key);
+    } else if (target.example && target.example !== currentExampleName) {
+      await loadExample(target.example, target.key); // prompts itself
+      arrived = currentExampleName === target.example;
+    } else if (!target.file && !target.example && (currentFile || currentExampleName)) {
+      arrived = false; // draft document no longer exists to go back to
     } else {
       currentViewKey = target.key;
       await showView();
       zoomFit();
       renderFileTree();
       renderModelPanel();
+      arrived = currentViewKey === target.key;
     }
   } finally {
     historyNavigating = false;
+    // A cancelled transition (discard prompt, failed open) must not
+    // advance the history position.
+    if (arrived) viewHistoryIndex = targetIndex;
     updateHistoryButtons();
   }
 }
@@ -2105,10 +2306,15 @@ function localizeFindBar() {
   $('find-input').placeholder = t('findPlaceholder');
   $('replace-input').placeholder = t('replacePlaceholder');
   $('find-prev').title = t('prevMatch');
+  $('find-prev').setAttribute('aria-label', t('prevMatch'));
   $('find-next').title = t('nextMatch');
+  $('find-next').setAttribute('aria-label', t('nextMatch'));
+  $('find-input').setAttribute('aria-label', t('findPlaceholder'));
+  $('replace-input').setAttribute('aria-label', t('replacePlaceholder'));
   $('replace-one').textContent = t('replace');
   $('replace-all').textContent = t('replaceAll');
   $('find-close').title = t('closeEsc');
+  $('find-close').setAttribute('aria-label', t('closeEsc'));
 }
 localizeFindBar();
 function computeFindMatches() {
@@ -2423,6 +2629,7 @@ function escapeHtml(s) {
 }
 
 (async () => {
+  await loadRecents(); // before anything can add a recent / open a file
   try {
     appVersion = await window.api.appVersion();
     $('version-badge').textContent = 'v' + appVersion;
