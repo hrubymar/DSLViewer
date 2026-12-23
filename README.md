@@ -6,16 +6,16 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Tohle je **funkční jádro (v0.1)**, ne 1:1 kopie celého serveru: DSL editor
-s živým náhledem diagramu, parser, exporty a CLI. Co chybí, je poctivě
-vypsané níže a v roadmapě v analýze.
+Aktuální verze je **0.29.0**. Není to 1:1 kopie celého serveru: DSL editor
+s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
+je poctivě vypsané níže a v roadmapě v analýze.
 
 ## Spuštění
 
 ```bash
 npm install
 npm start          # Electron aplikace (Windows / macOS / Linux)
-npm test           # testy jádra (node:test, bez závislostí)
+npm test           # testy (node:test; vyžaduje npm install — elkjs je runtime závislost)
 ```
 
 Balíčky pro jednotlivé platformy (electron-builder):
@@ -35,10 +35,22 @@ node bin/structurizr.js list     examples/big-bank.dsl
 node bin/structurizr.js export   examples/big-bank.dsl -format mermaid -output out/
 node bin/structurizr.js export   examples/big-bank.dsl -format plantuml
 node bin/structurizr.js export   examples/big-bank.dsl -format json
+node bin/structurizr.js export   examples/big-bank.dsl -format staticsite -output out/
+node bin/structurizr.js merge    examples/big-bank.dsl jiny.json -output merged.json
+node bin/structurizr.js components adresar-s-kodem/
+node bin/structurizr.js push     examples/big-bank.dsl -id N -key K
+node bin/structurizr.js pull     -id N -key K -output workspace.json
+node bin/structurizr.js lock     -id N -key K
+node bin/structurizr.js unlock   -id N -key K
 ```
 
-Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
-`json` (Structurizr JSON), `dsl` (regenerované DSL).
+Formáty exportu: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz),
+`svg`, `websequencediagrams`, `ilograph`, `theme` (téma JSON), `json`
+(Structurizr JSON), `dsl` (regenerované DSL) a `staticsite` (statický web,
+vyžaduje `-output adresář`). `push`/`pull`/`lock`/`unlock` mluví se
+Structurizr Workspace API (klíč přes `-key` nebo env `STRUCTURIZR_*`),
+`merge` přebírá layout z jiného JSON a `components` je component finder
+pro TS/JS kód.
 
 ## Co umí
 
@@ -60,7 +72,13 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   v system context ukáže jako vztah systémů) jako v originále.
 - **Diagram**: vlastní SVG renderer, layout a ortogonální routing hran
   počítá ELK (Eclipse Layout Kernel, viz níže), hranice systému,
-  vnořené deployment nody, styly podle tagů, tvary Person/Cylinder.
+  vnořené deployment nody, boxy skupin (`group`), styly podle tagů,
+  všech 15 tvarů prvků (Box, RoundedBox, Circle, Ellipse, Hexagon,
+  Diamond, Cylinder, Pipe, Person, Robot, Folder, WebBrowser,
+  MobileDevicePortrait/Landscape, Component), branding (logo/písmo) a
+  terminology v SVG. Kroky `animation` se zobrazují jako statické
+  číslované odznaky u prvků (s CSS pulzem v SVG) — přehrávání kroků
+  v UI zatím není.
 - **Inspekce**: podmnožina pravidel ze `structurizr-inspection`
   (chybějící popisy/technologie, neznámé reference, osamocené prvky…).
 - **Electron UI**: editor s čísly řádků, živé parsování, přepínání pohledů,
@@ -102,9 +120,12 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   hrany se zaoblenými ohyby). Popisky hran dostává ELK s reálnými
   rozměry, takže je umisťuje bez překryvů; hranice systému je vnořený
   uzel hierarchie. Respektuje `autoLayout` směr i rank/node separation
-  z DSL. Původní vlastní Sugiyama layout zůstává jen jako fallback při
-  selhání ELK; deployment pohledy a ruční rozmístění mají vlastní
-  routing. Plátno SVG se ořezává na skutečný obsah diagramu.
+  z DSL. Původní vlastní Sugiyama layout zůstává jako fallback při
+  selhání ELK a pro husté/velké grafy nad prahem složitosti, kde by ELK
+  blokoval hlavní proces desítky sekund (fallback, případně mřížka,
+  doběhne v jednotkách sekund a plátno zůstává omezené); deployment
+  pohledy a ruční rozmístění mají vlastní routing. Plátno SVG se
+  ořezává na skutečný obsah diagramu.
 - **Grafika a editor** (0.9.0): ikony podle typu prvku (osoba, systém,
   kontejner, komponenta, databáze, deployment…), stíny; kliknutí na
   prvek v grafu zvýrazní navázané prvky a spojnice a ostatní ztlumí.
@@ -137,11 +158,11 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   **Aktualizace** i v menu Soubor. Release vytváří GitHub Actions workflow
   automaticky z verze v `package.json`.
 
-Ověřeno na testovacích DSL souborech z původního repa: všech **84 souborů**
-z `structurizr-dsl/src/test/resources/dsl/*.dsl` projde
-`structurizr validate` bez chyby (včetně oficiálního `big-bank-plc.dsl`:
-51 prvků, 27 vztahů, 7 pohledů). To neznamená plnou sémantickou paritu —
-některé konstrukty se jen přeskočí s varováním (viz níže).
+Ověřeno na testovacích DSL souborech z původního repa
+(107 fixture, 79 bez varování;
+podrobnosti v [docs/PARITY.md](docs/PARITY.md)). To neznamená plnou
+sémantickou paritu — některé konstrukty se jen přeskočí s varováním
+(viz níže). Aktuální počet testů: 166.
 
 ## Ovládání a klávesové zkratky
 
@@ -183,13 +204,12 @@ a našeptává i automaticky při psaní identifikátoru.
 - `!script` / inline skripty (v originále Groovy/JRuby/Kotlin) — přeskočí se
   s varováním; v Node by šly nahradit JS skripty, ale to je bezpečnostní
   rozhodnutí, ne jen port.
-- `!docs` / `!decisions` importéry dokumentace a ADR, `workspace extends`
-  z URL, component finder (`!components`, skenování kódu), pluginy.
+- `workspace extends` a `!include` z URL, pluginy (`!plugin`).
 - Serverová část originálu: Spring Boot server/local/playground, účty,
   LDAP/SAML, Redis session, Lucene/Elasticsearch vyhledávání, S3/Azure
-  úložiště, MCP server, statický web export, PNG/SVG přes Playwright,
-  témata s ikonami (5 509 ikon), diagramový editor s ručním layoutem
-  (JointJS) — Electron verze má jen auto-layout.
+  úložiště, PNG/SVG přes Playwright, témata s ikonami (5 509 ikon).
+  Ruční layout je přetahování prvků v diagramu (ne plný JointJS editor)
+  a kroky `animation` se nepřehrávají, jen se označují odznaky.
 - Přesný Structurizr JSON (export je podmnožina schématu) a přesné
   chování všech ~30 inspekčních pravidel.
 
@@ -201,19 +221,40 @@ Roadmapa k paritě je v [docs/ANALYSIS.md](docs/ANALYSIS.md) — orientačně
 ```
 src/core/parser.js      DSL parser
 src/core/workspace.js   rozlišení pohledů, inspekce, Structurizr JSON
-src/core/layout.js      layout + SVG renderer
-src/core/exporters.js   Mermaid / PlantUML / DOT / JSON / DSL
-src/main/               Electron main + preload (IPC, dialogy, menu)
+src/core/layout.js      ELK/fallback layout + SVG renderer
+src/core/autolayout.js  vlastní vrstvený (Sugiyama) layout, fallback
+src/core/exporters.js   Mermaid / PlantUML / DOT / WSD / Ilograph / téma / JSON / DSL
+src/core/staticsite.js  statický export webu
+src/core/docs.js        !docs / !decisions import dokumentace a ADR
+src/core/components.js  component finder pro TS/JS (!components)
+src/core/api.js         Structurizr Workspace API klient (push/pull/lock)
+src/core/json.js        import Structurizr JSON
+src/core/load.js        načtení workspace ze souboru (DSL/JSON, include)
+src/core/include.js     !include resolver
+src/core/scan.js        skenování složky s DSL soubory
+src/core/themes.js      vestavěná témata
+src/core/messages.js    lokalizované zprávy jádra
+src/core/text.js        escapování textu
+src/main/               Electron main + preload (IPC, dialogy, menu, updater, složky)
 src/renderer/           editor + diagram UI
-bin/structurizr.js      CLI (validate/inspect/list/export)
-examples/               getting-started.dsl, big-bank.dsl
-test/                   node:test testy jádra
+bin/structurizr.js      CLI (validate/inspect/list/export/merge/components/push/pull/lock/unlock)
+bin/mcp.js              MCP server (stdio)
+examples/               getting-started.dsl, big-bank.dsl (+ big-bank/docs, decisions)
+test/                   node:test testy
+tools/parity.js         paritní audit proti fixture originálu
 docs/ANALYSIS.md        analýza původního Java repa + roadmapa
+docs/PARITY.md          výsledky paritního auditu
+LICENSE                 Apache-2.0
 ```
+
+Balení (electron-builder) asociuje jen příponu `.dsl` — `.json` je příliš
+obecná přípona a asociace by DSLVieweru vnutila otevírání libovolných JSON
+souborů; workspace JSON lze přesto otevřít ručně z aplikace i CLI.
 
 ## Licence
 
-Apache-2.0, stejně jako originál. Součástí distribuce je nezměněný
+Apache-2.0, stejně jako originál — plný text je v souboru
+[LICENSE](LICENSE) a je součástí balení aplikace. Součástí distribuce je nezměněný
 elkjs 0.12.2 (Eclipse Layout Kernel) pod licencí EPL-2.0 — podrobnosti
 a plný text licence jsou v [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Původní projekt:
 © Simon Brown a přispěvatelé, https://github.com/structurizr/structurizr.
@@ -224,3 +265,17 @@ pro veřejné vydání by bylo potřeba vlastní jméno.
 ## 0.28.0
 
 Second-audit fix batch: cyclic `!include`/extends guards, perspective blocks, deployment include expansion, expression tokenizer, JSON `environment`/scope/order fidelity, API `success:false`, layout-merge correctness, HTML-injection and folder-scan include confinement, watcher/cache invalidation on included files, cross-highlight performance, `.dsl` file association (argv/open-file/single-instance), atomic saves, update-flow hardening. 86 tests; parity 107/107 fixtures, 82 warning-free.
+
+## 0.29.0
+
+Third-audit fix batch (all critical/high/medium findings): DSL-export
+injection and API-key redirect leak fixed, include/`!var`/deployment/ELK
+DoS budgets with fast layout fallback, IPC file confinement, CLI refusing
+to overwrite its input, strict JSON import validation, sequential
+include/exclude, invalid SVG/XML output sanitisation, silent data-loss
+fixes in JSON/DSL export, CLI/MCP/API error handling, updater truncated
+download rejection, editor performance, all 15 element shapes, group
+boxes, branding/terminology/animation badges in SVG, LICENSE + README in
+the package, README and big-bank example brought up to date. 166 tests;
+parity 107/107 fixtures, 79 warning-free (down from 82: new warnings for
+previously silent constructs such as groups inside elements).

@@ -55,28 +55,51 @@ function normalizeThemeName(name) {
   let value = String(name || '').trim().toLowerCase();
   if (!value) return null;
   value = value.split(/[?#]/)[0];
-  // For URLs/paths the theme directory is the segment before theme.json /
-  // icons.json (or the last segment); scan segments from the end so a
-  // versioned directory name is found wherever it sits in the path.
-  const segments = value.split('/').filter(Boolean)
-    .filter(s => s !== 'theme.json' && s !== 'icons.json');
-  const candidates = segments.length ? [...segments].reverse() : [value];
-  for (const candidate of candidates) {
+  const keyOf = (candidate) => {
     let key = candidate.replace(/\.json$/, '')
       .replace(/[\s_]+/g, '-')
       // strip a trailing version: -2023.01.31, -2020.04, -2024.07.15, -1.2
       .replace(/-\d+(?:\.\d+)*$/, '');
     key = THEME_ALIASES[key] || key;
-    if (Object.hasOwn(THEMES, key)) return key;
-    // A plain (non-URL) name that does not match is simply unknown; only
-    // keep scanning path segments for URL-like references.
-    if (!value.includes('/')) return null;
+    return Object.hasOwn(THEMES, key) ? key : null;
+  };
+  if (!value.includes('/')) return keyOf(value);
+  // URL/path references only map to a built-in theme when they are the
+  // canonical Structurizr theme locations. An arbitrary URL that merely
+  // contains a "kubernetes" (etc.) segment is a custom theme we do not
+  // have, not the built-in one.
+  let segments;
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(value)) {
+    let url;
+    try { url = new URL(value); } catch { return null; }
+    const canonical =
+      (url.hostname === 'static.structurizr.com' &&
+        url.pathname.startsWith('/themes/')) ||
+      (url.hostname === 'raw.githubusercontent.com' &&
+        url.pathname.startsWith('/structurizr/themes/'));
+    if (!canonical) return null;
+    segments = url.pathname.split('/').filter(Boolean);
+  } else {
+    // relative path: only a themes/<name>[/theme.json] layout counts
+    segments = value.split('/').filter(Boolean);
+    const themesAt = segments.lastIndexOf('themes');
+    if (themesAt === -1) return null;
+    segments = segments.slice(themesAt + 1);
+  }
+  segments = segments.filter(s => s !== 'theme.json' && s !== 'icons.json');
+  // theme directory is the segment before theme.json (or the last
+  // segment); for raw.githubusercontent.com/.../master/<name> the
+  // branch segment precedes it, so scan from the end.
+  for (const candidate of [...segments].reverse()) {
+    const key = keyOf(candidate);
+    if (key) return key;
   }
   return null;
 }
 
 function themeStyles(name) {
   const key = normalizeThemeName(name);
-  return key ? THEMES[key].elements : [];
+  // copy: callers must not be able to mutate the built-in palette
+  return key ? THEMES[key].elements.map(s => ({ ...s })) : [];
 }
 module.exports = { THEMES, themeStyles, normalizeThemeName };

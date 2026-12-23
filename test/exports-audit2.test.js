@@ -362,7 +362,9 @@ test('static site: image view content, element documentation, long view key', as
     assert.ok(fs.existsSync(path.join(dir, f)), f);
   }
   const imgPage = fs.readFileSync(path.join(dir, 'img.html'), 'utf8');
-  assert.match(imgPage, /<img src="https:\/\/example\.com\/x\.png"/);
+  // S15 (audit 3): external image content is not embedded as <img>
+  assert.doesNotMatch(imgPage, /<img src="https:/);
+  assert.match(imgPage, /https:\/\/example\.com\/x\.png/);
   const index = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
   assert.match(index, /Dokumentace prvků/);
   assert.match(index, /Element body text/);

@@ -22,6 +22,7 @@ let problemsFilter = 'all';
 let appVersion = '';
 let updateVersion = null;
 let lastStats = null;
+let externalChangePending = null; // {filePath, content} while dirty
 
 function setStatus(html) { $('status').innerHTML = html; }
 function setDirty(dirty) {
@@ -33,12 +34,34 @@ let storageWarned = false;
 function lsSet(key, value) {
   try { localStorage.setItem(key, value); return true; }
   catch {
+    pruneLocalStorage();
+    try { localStorage.setItem(key, value); return true; } catch {}
     if (!storageWarned) {
       storageWarned = true;
       setStatus(`<span class="err">${escapeHtml(t('storageFull'))}</span>`);
     }
     return false;
   }
+}
+/** Keep localStorage bounded: cap collapsed sets and manual layouts
+ *  (oldest files first), drop the legacy recents copy. */
+function pruneLocalStorage() {
+  try {
+    localStorage.removeItem('recentFiles');
+    for (const key of ['collapsedDirs', 'collapsedFiles', 'collapsedSections']) {
+      const values = JSON.parse(localStorage.getItem(key) || '[]');
+      if (Array.isArray(values) && values.length > 500) {
+        localStorage.setItem(key, JSON.stringify(values.slice(-500)));
+      }
+    }
+    const layouts = JSON.parse(localStorage.getItem('manualLayouts') || '{}');
+    const fileKeys = Object.keys(layouts);
+    if (fileKeys.length > 20) {
+      const keep = new Set([currentFile || 'draft', ...fileKeys.slice(-19)]);
+      for (const key of fileKeys) if (!keep.has(key)) delete layouts[key];
+      localStorage.setItem('manualLayouts', JSON.stringify(layouts));
+    }
+  } catch {}
 }
 function hashContent(text) {
   let h = 5381;
@@ -80,6 +103,7 @@ function resetPanelSelection() {
 }
 /** Adopt freshly read file content as the current document. */
 async function adoptFile(filePath, content, viewKey) {
+  externalChangePending = null;
   currentFile = filePath;
   currentExampleName = null;
   currentExamplePath = null;
@@ -105,16 +129,18 @@ const DSL_KEYWORDS = new Set(('workspace model views configuration archetypes gr
   'deployment dynamic filtered custom image include exclude autolayout animation title description ' +
   'styles element relationship tags tag technology url properties perspectives healthcheck ' +
   'impliedrelationships enterprise terminology branding themes theme defaultview docs decisions').split(' '));
+const TOKEN_PATTERN = new RegExp(
+  '("[^"]*")' +                      // string
+  '|(//.*$|#.*$)' +                  // comment
+  '|(![A-Za-z]+)' +                  // directive
+  '|(--[A-Za-z]+->|->)' +            // arrow
+  '|\\b([A-Za-z][A-Za-z0-9]*)\\b', 'gm');
 function tokenizeLine(line) {
-  const pattern = new RegExp(
-    '("[^"]*")' +                      // string
-    '|(//.*$|#.*$)' +                  // comment
-    '|(![A-Za-z]+)' +                  // directive
-    '|(--[A-Za-z]+->|->)' +            // arrow
-    '|\\b([A-Za-z][A-Za-z0-9]*)\\b', 'gm');
   const segments = [];
   let last = 0;
-  for (const m of line.matchAll(pattern)) {
+  TOKEN_PATTERN.lastIndex = 0;
+  let m;
+  while ((m = TOKEN_PATTERN.exec(line)) !== null) {
     if (m.index > last) segments.push({ start: last, end: m.index, cls: '' });
     const [match, str, comment, directive, arrow, word] = m;
     const cls = str ? 'tok-str' : comment ? 'tok-com' : directive ? 'tok-dir'
@@ -122,34 +148,58 @@ function tokenizeLine(line) {
       : (word && DSL_KEYWORDS.has(word.toLowerCase())) ? 'tok-kw' : '';
     segments.push({ start: m.index, end: m.index + match.length, cls });
     last = m.index + match.length;
+    if (!match.length) TOKEN_PATTERN.lastIndex += 1;
   }
   if (last < line.length) segments.push({ start: last, end: line.length, cls: '' });
   return segments;
 }
+// Per-line highlight cache: a keystroke only re-tokenizes the edited
+// line instead of the whole file (835 elements: ~110 ms -> ~1 ms).
+const highlightLineCache = new Map();
+function highlightLine(line, decos) {
+  const decoKey = decos && decos.length
+    ? decos.map(d => `${d.start}:${d.end}:${d.cls}`).join(',')
+    : '';
+  const cacheKey = decoKey ? `${line}\0${decoKey}` : line;
+  const cached = highlightLineCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  let out = '';
+  for (const seg of tokenizeLine(line)) {
+    if (!decos || !decos.length) {
+      const text = escapeHtml(line.slice(seg.start, seg.end));
+      out += seg.cls ? `<span class="${seg.cls}">${text}</span>` : text;
+      continue;
+    }
+    // split the token segment at decoration boundaries
+    const cuts = [seg.start, seg.end];
+    for (const d of decos) {
+      if (d.start > seg.start && d.start < seg.end) cuts.push(d.start);
+      if (d.end > seg.start && d.end < seg.end) cuts.push(d.end);
+    }
+    cuts.sort((a, b) => a - b);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const a = cuts[i];
+      const b = cuts[i + 1];
+      if (a === b) continue;
+      const deco = decos.find(d => a >= d.start && b <= d.end);
+      const cls = seg.cls && deco ? `${seg.cls} ${deco.cls}`
+        : (seg.cls || (deco ? deco.cls : ''));
+      const text = escapeHtml(line.slice(a, b));
+      out += cls ? `<span class="${cls}">${text}</span>` : text;
+    }
+  }
+  if (highlightLineCache.size > 10000) highlightLineCache.clear();
+  highlightLineCache.set(cacheKey, out);
+  return out;
+}
 // decorations: Map lineIndex -> [{start, end, cls}] in visible-text coords
 function highlightDsl(source, decorations) {
-  return source.split('\n').map((line, lineIndex) => {
-    const decos = (decorations && decorations.get(lineIndex)) || [];
-    let out = '';
-    for (const seg of tokenizeLine(line)) {
-      // split the token segment at decoration boundaries
-      const cuts = new Set([seg.start, seg.end]);
-      for (const d of decos) {
-        if (d.start > seg.start && d.start < seg.end) cuts.add(d.start);
-        if (d.end > seg.start && d.end < seg.end) cuts.add(d.end);
-      }
-      const points = [...cuts].sort((a, b) => a - b);
-      for (let i = 0; i + 1 < points.length; i++) {
-        const [a, b] = [points[i], points[i + 1]];
-        if (a === b) continue;
-        const deco = decos.find(d => a >= d.start && b <= d.end);
-        const cls = [seg.cls, deco ? deco.cls : ''].filter(Boolean).join(' ');
-        const text = escapeHtml(line.slice(a, b));
-        out += cls ? `<span class="${cls}">${text}</span>` : text;
-      }
-    }
-    return out;
-  }).join('\n');
+  const lines = source.split('\n');
+  const out = new Array(lines.length);
+  for (let i = 0; i < lines.length; i++) {
+    out[i] = highlightLine(lines[i], decorations && decorations.get(i));
+  }
+  return out.join('\n');
 }
 function syncHighlightScroll() {
   // transform, not scrollTop: the highlight layer's scrollHeight is
@@ -161,19 +211,37 @@ function syncHighlightScroll() {
 // editor decorations state (phase 3): current line, find matches, brackets
 let findMatches = [];
 let findCurrent = -1;
-function editorDecorations() {
+let findVersion = 0;
+/**
+ * Linear decorations: line starts are computed once and matches are
+ * swept in order (the old per-match slice+split was quadratic:
+ * 3339 matches took ~115 ms).
+ */
+function decorationsForMatches(text, matches, current, brackets) {
   const decorations = new Map();
+  const lineStarts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  }
   const add = (offset, length, cls) => {
-    const before = editor.value.slice(0, offset);
-    const lineIndex = before.split('\n').length - 1;
-    const column = offset - (before.lastIndexOf('\n') + 1);
-    if (!decorations.has(lineIndex)) decorations.set(lineIndex, []);
-    decorations.get(lineIndex).push({ start: column, end: column + length, cls });
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= offset) lo = mid; else hi = mid - 1;
+    }
+    const column = offset - lineStarts[lo];
+    if (!decorations.has(lo)) decorations.set(lo, []);
+    decorations.get(lo).push({ start: column, end: column + length, cls });
   };
-  findMatches.forEach((m, i) =>
-    add(m.start, m.end - m.start, i === findCurrent ? 'find-current' : 'find-match'));
-  for (const pos of bracketPairPositions()) add(pos, 1, 'bracket-match');
+  (matches || []).forEach((m, i) =>
+    add(m.start, m.end - m.start, i === current ? 'find-current' : 'find-match'));
+  for (const pos of brackets || []) add(pos, 1, 'bracket-match');
   return decorations;
+}
+function editorDecorations() {
+  return decorationsForMatches(
+    editor.value, findMatches, findCurrent, bracketPairPositions());
 }
 function bracketPairPositions() {
   const pos = editor.selectionStart || 0;
@@ -195,13 +263,28 @@ function bracketPairPositions() {
   return [];
 }
 function currentLineIndex() {
-  return editor.value.slice(0, editor.selectionStart || 0).split('\n').length - 1;
+  const pos = editor.selectionStart || 0;
+  const text = editor.value;
+  let line = 0;
+  for (let i = 0; i < pos && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
 }
+let lastHighlightSignature = null;
+let diagnosticsVersion = 0;
 function updateHighlight() {
   if ($('main').dataset.layout === 'diagram') return;
-  const visible = visibleLines();
-  const highlighted = highlightDsl(editor.value, editorDecorations()).split('\n');
+  const source = editor.value;
   const current = currentLineIndex();
+  // Skip the innerHTML rebuild when nothing visible changed (parse
+  // used to re-highlight at least twice per keystroke).
+  const signature = `${source.length}:${hashContent(source)}|${current}|` +
+    `${diagnosticsVersion}|${findVersion}|${findCurrent}|${editor.selectionStart}`;
+  if (signature === lastHighlightSignature) { syncHighlightScroll(); return; }
+  lastHighlightSignature = signature;
+  const visible = visibleLines();
+  const highlighted = highlightDsl(source, editorDecorations()).split('\n');
   $('highlight-code').innerHTML = highlighted.map((html, i) => {
     const orig = visible[i] ? visible[i].orig : i + 1;
     const diags = lineDiagnostics.get(orig) || [];
@@ -219,9 +302,11 @@ function scheduleHighlight() {
     highlightFrame = 0;
     updateHighlight();
     // move the gutter current-line marker without re-rendering the gutter
+    const rows = $('gutter').children;
     const current = currentLineIndex();
-    $('gutter').querySelectorAll('.gutter-row').forEach((row, i) =>
-      row.classList.toggle('current', i === current));
+    for (let i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle('current', i === current);
+    }
   });
 }
 
@@ -328,7 +413,33 @@ function openDocs() {
       renderMarkdown(decision.content));
   }
   $('docs-content').innerHTML = parts.join('\n');
+  lastDialogReturnFocus = document.activeElement;
   $('docs-overlay').hidden = false;
+  $('btn-close-docs').focus();
+}
+let lastDialogReturnFocus = null;
+function closeOverlay(overlayId) {
+  $(overlayId).hidden = true;
+  if (lastDialogReturnFocus && lastDialogReturnFocus.focus) {
+    lastDialogReturnFocus.focus();
+  }
+  lastDialogReturnFocus = null;
+}
+function trapTab(e, overlayId) {
+  if (e.key !== 'Tab' || $(overlayId).hidden) return;
+  const focusable = [...$(overlayId).querySelectorAll(
+    'button, input, select, a[href], [tabindex]:not([tabindex="-1"])')]
+    .filter(el => !el.disabled && el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 // ------------------------------------------- editor folding + diagnostics
@@ -352,7 +463,11 @@ function computeFoldRanges(source) {
   });
   return ranges;
 }
+let visibleCache = null; // {source, foldedKey, out}
 function visibleLines() {
+  const foldedKey = [...foldedStarts].sort((a, b) => a - b).join(',');
+  if (visibleCache && visibleCache.source === fullSource &&
+      visibleCache.foldedKey === foldedKey) return visibleCache.out;
   const lines = fullSource.split('\n');
   const ranges = computeFoldRanges(fullSource);
   const out = [];
@@ -370,6 +485,7 @@ function visibleLines() {
     });
     if (folded) skipUntil = end;
   });
+  visibleCache = { source: fullSource, foldedKey, out };
   return out;
 }
 let lastValidDisplay = '';
@@ -428,13 +544,50 @@ function guardFoldPlaceholders() {
   updateHighlight();
   return false;
 }
-function setEditorSource(content) {
+function setEditorSource(content, options) {
+  const preserve = options && options.preserveView;
+  let cursorLine = 0;
+  let cursorColumn = 0;
+  let scrollTop = 0;
+  let scrollLeft = 0;
+  let keptFolds = new Set();
+  if (preserve) {
+    const visible = visibleLines();
+    cursorLine = currentLineIndex();
+    const lineStart = editor.value.lastIndexOf('\n',
+      (editor.selectionStart || 0) - 1) + 1;
+    cursorColumn = (editor.selectionStart || 0) - lineStart;
+    const orig = visible[cursorLine] ? visible[cursorLine].orig : cursorLine + 1;
+    cursorLine = orig - 1;
+    scrollTop = editor.scrollTop;
+    scrollLeft = editor.scrollLeft;
+    keptFolds = new Set(foldedStarts);
+  }
   fullSource = content;
-  foldedStarts = new Set();
+  if (preserve && keptFolds.size) {
+    const ranges = computeFoldRanges(content);
+    foldedStarts = new Set([...keptFolds].filter(line => ranges.has(line)));
+  } else {
+    foldedStarts = new Set();
+  }
+  lastHighlightSignature = null;
   renderEditorDisplay();
-  editor.setSelectionRange(0, 0);
-  editor.scrollTop = 0;
-  editor.scrollLeft = 0;
+  if (preserve) {
+    const visible = visibleLines();
+    let index = visible.findIndex(v => v.orig === cursorLine + 1);
+    if (index < 0) index = Math.min(cursorLine, visible.length - 1);
+    const lines = editor.value.split('\n');
+    const offset = lines.slice(0, Math.max(0, index))
+      .reduce((sum, l) => sum + l.length + 1, 0) +
+      Math.min(cursorColumn, (lines[index] || '').length);
+    try { editor.setSelectionRange(offset, offset); } catch {}
+    editor.scrollTop = scrollTop;
+    editor.scrollLeft = scrollLeft;
+  } else {
+    editor.setSelectionRange(0, 0);
+    editor.scrollTop = 0;
+    editor.scrollLeft = 0;
+  }
   syncHighlightScroll();
 }
 /**
@@ -516,37 +669,89 @@ function getEditorSource() {
   }
   return fullSource;
 }
+let lastGutterSignature = null;
 function renderGutter(visible) {
   if ($('main').dataset.layout === 'diagram') return;
   const gutter = $('gutter');
-  const currentOrig = (visibleLines()[currentLineIndex()] || {}).orig;
-  gutter.innerHTML = (visible || visibleLines()).map(v => {
+  const rows = visible || visibleLines();
+  const currentOrig = (rows[currentLineIndex()] || {}).orig;
+  const signature = rows.map(v => {
+    const diags = lineDiagnostics.get(v.orig) || [];
+    const severity = diags.some(d => d.severity === 'error') ? 'e'
+      : diags.length ? 'w' : '';
+    return `${v.orig}${v.foldEnd ? (v.folded ? '>' : 'v') : ''}${severity}`;
+  }).join('|') + `#${currentOrig}|${currentLang}`;
+  if (signature === lastGutterSignature && gutter.children.length === rows.length) {
+    gutter.scrollTop = editor.scrollTop;
+    return;
+  }
+  const structureChanged = gutter.children.length !== rows.length ||
+    !lastGutterSignature ||
+    lastGutterSignature.split('#')[0].split('|').length !== rows.length;
+  lastGutterSignature = signature;
+  if (!structureChanged) {
+    // Same row count: update rows in place instead of rebuilding the
+    // DOM (and listeners) of every line on each parse.
+    for (let i = 0; i < rows.length; i++) {
+      const v = rows[i];
+      const row = gutter.children[i];
+      const diags = lineDiagnostics.get(v.orig) || [];
+      const severity = diags.some(d => d.severity === 'error') ? 'error'
+        : diags.length ? 'warning' : '';
+      row.className = `gutter-row${v.orig === currentOrig ? ' current' : ''}`;
+      row.dataset.line = v.orig;
+      const marker = row.children[0];
+      marker.className = `gutter-marker ${severity}`;
+      marker.dataset.line = v.orig;
+      marker.textContent = severity ? '●' : '';
+      const fold = row.children[1];
+      fold.dataset.fold = v.orig;
+      fold.textContent = v.foldEnd ? (v.folded ? '▸' : '▾') : '';
+      if (v.foldEnd) {
+        fold.setAttribute('aria-label', t('foldToggle', { line: v.orig }));
+        fold.setAttribute('aria-expanded', v.folded ? 'false' : 'true');
+      } else {
+        fold.removeAttribute('aria-label');
+        fold.removeAttribute('aria-expanded');
+      }
+      row.children[2].textContent = v.orig;
+    }
+    gutter.scrollTop = editor.scrollTop;
+    return;
+  }
+  gutter.innerHTML = rows.map(v => {
     const diags = lineDiagnostics.get(v.orig) || [];
     const severity = diags.some(d => d.severity === 'error') ? 'error'
       : diags.length ? 'warning' : '';
+    const fold = v.foldEnd
+      ? `<button type="button" class="gutter-fold" data-fold="${v.orig}" tabindex="-1" aria-expanded="${v.folded ? 'false' : 'true'}" aria-label="${escapeHtml(t('foldToggle', { line: v.orig }))}">${v.folded ? '▸' : '▾'}</button>`
+      : `<span class="gutter-fold" data-fold="${v.orig}"></span>`;
     return `<div class="gutter-row${v.orig === currentOrig ? ' current' : ''}" data-line="${v.orig}">
       <span class="gutter-marker ${severity}" data-line="${v.orig}">${severity ? '●' : ''}</span>
-      <span class="gutter-fold" data-fold="${v.orig}">${v.foldEnd ? (v.folded ? '▸' : '▾') : ''}</span>
+      ${fold}
       <span class="gutter-num">${v.orig}</span>
     </div>`;
   }).join('');
   gutter.scrollTop = editor.scrollTop;
-  gutter.querySelectorAll('[data-fold]').forEach(el => {
-    el.addEventListener('click', () => {
-      const line = Number(el.dataset.fold);
-      getEditorSource();
-      if (foldedStarts.has(line)) foldedStarts.delete(line);
-      else foldedStarts.add(line);
-      renderEditorDisplay();
-    });
-  });
-  gutter.querySelectorAll('.gutter-marker').forEach(el => {
-    const show = () => showLineBubble(Number(el.dataset.line), el);
-    el.addEventListener('mouseenter', show);
-    el.addEventListener('click', show);
-    el.addEventListener('mouseleave', () => { $('line-bubble').hidden = true; });
-  });
 }
+function toggleFoldAtLine(line) {
+  getEditorSource();
+  if (foldedStarts.has(line)) foldedStarts.delete(line);
+  else foldedStarts.add(line);
+  renderEditorDisplay();
+}
+// One delegated gutter handler set, not per-row listeners.
+$('gutter').addEventListener('click', (e) => {
+  const fold = e.target.closest('[data-fold]');
+  if (fold && fold.textContent) { toggleFoldAtLine(Number(fold.dataset.fold)); return; }
+  const marker = e.target.closest('.gutter-marker');
+  if (marker) showLineBubble(Number(marker.dataset.line), marker);
+});
+$('gutter').addEventListener('mouseover', (e) => {
+  const marker = e.target.closest('.gutter-marker');
+  if (marker) showLineBubble(Number(marker.dataset.line), marker);
+});
+$('gutter').addEventListener('mouseleave', () => { $('line-bubble').hidden = true; });
 function showLineBubble(line, anchor) {
   const diags = lineDiagnostics.get(line) || [];
   if (!diags.length) return;
@@ -560,6 +765,7 @@ function showLineBubble(line, anchor) {
   bubble.hidden = false;
 }
 function setLineDiagnostics(warnings, errorText) {
+  diagnosticsVersion += 1;
   lineDiagnostics = new Map();
   for (const w of warnings || []) {
     if (!lineDiagnostics.has(w.line)) lineDiagnostics.set(w.line, []);
@@ -593,6 +799,12 @@ editor.addEventListener('keydown', (e) => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(false); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); open(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === '.') {
+    e.preventDefault();
+    const visible = visibleLines();
+    const orig = (visible[currentLineIndex()] || {}).orig;
+    if (orig) toggleFoldAtLine(orig);
+  }
 });
 function indentSelection(outdent) {
   const { selectionStart, selectionEnd, value } = editor;
@@ -707,8 +919,6 @@ async function parse() {
 }
 async function parseOnce() {
   const seq = ++parseSeq;
-  renderGutter();
-  updateHighlight();
   const source = getEditorSource();
   const { ok, result, error, scanned } = await window.api.parse(source, currentFile || currentExamplePath, manualLayoutsForCurrentFile(), currentViewKey, currentLang);
   if (seq !== parseSeq) return; // a newer parse superseded this one
@@ -794,6 +1004,11 @@ async function showView() {
   }
   $('diagram-title').textContent = view.title;
   $('diagram').innerHTML = view.svg || '';
+  $('diagram').querySelectorAll('.node').forEach(node => {
+    node.setAttribute('tabindex', '0');
+    node.setAttribute('role', 'button');
+    node.setAttribute('aria-label', t('diagramNode', { id: node.dataset.id || '' }));
+  });
   applyZoom();
   applySelection();
   recordViewHistory();
@@ -842,7 +1057,7 @@ function zoomFit() {
 function scheduleParse() {
   if (!guardFoldPlaceholders()) return;
   setDirty(true);
-  updateHighlight();
+  scheduleHighlight();
   persistDraftSoon();
   clearTimeout(parseTimer);
   parseTimer = setTimeout(parse, 350);
@@ -855,8 +1070,14 @@ $('btn-zoom-fit').addEventListener('click', zoomFit);
 function confirmDiscard() {
   return !isDirty || window.confirm(t('confirmDiscard'));
 }
+let openInFlight = false;
 async function open() {
+  if (openInFlight) return;
   if (!confirmDiscard()) return;
+  openInFlight = true;
+  try { await openOnce(); } finally { openInFlight = false; }
+}
+async function openOnce() {
   let file;
   try { file = await window.api.openFile(); }
   catch (e) { setStatus(`<span class="err">${escapeHtml(t('cannotOpenFile', { error: e.message }))}</span>`); return; }
@@ -878,6 +1099,14 @@ async function save(as) {
   }
 }
 async function saveOnce(as) {
+  if (!as && externalChangePending && currentFile &&
+      externalChangePending.filePath === currentFile) {
+    if (!window.confirm(t('fileChangedConflictConfirm'))) {
+      setStatus(`<span class="err">${escapeHtml(t('fileChangedConflict'))}</span>`);
+      return;
+    }
+    externalChangePending = null;
+  }
   const snapshot = getEditorSource();
   let target;
   try { target = await window.api.saveFile(as ? null : currentFile, snapshot); }
@@ -889,6 +1118,7 @@ async function saveOnce(as) {
     $('file-name').textContent = target;
     lastSavedContent = snapshot;
     baseContentHash = hashContent(snapshot);
+    externalChangePending = null;
     // Edits made while the save dialog/write was in flight stay dirty.
     setDirty(getEditorSource() !== snapshot);
     rememberRecent(currentFile);
@@ -937,19 +1167,59 @@ function renderExportMenu() {
 renderExportMenu();
 function closeMenus() {
   document.querySelectorAll('.menu').forEach(m => { m.hidden = true; });
+  document.querySelectorAll('[aria-haspopup="menu"]').forEach(btn =>
+    btn.setAttribute('aria-expanded', 'false'));
 }
 for (const [btnId, menuId] of [['btn-export', 'export-menu'],
     ['btn-recent', 'recent-menu'], ['btn-example', 'example-menu']]) {
+  $(btnId).setAttribute('aria-expanded', 'false');
+  $(btnId).setAttribute('aria-controls', menuId);
   $(btnId).addEventListener('click', (e) => {
     e.stopPropagation();
     const menu = $(menuId);
     const wasHidden = menu.hidden;
     closeMenus();
     menu.hidden = !wasHidden;
+    $(btnId).setAttribute('aria-expanded', wasHidden ? 'true' : 'false');
+    if (wasHidden) {
+      menu.querySelectorAll('button').forEach(btn =>
+        btn.setAttribute('role', 'menuitem'));
+    }
+  });
+  $(btnId).addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && $(menuId).hidden) {
+      e.preventDefault();
+      $(btnId).click();
+      const first = $(menuId).querySelector('button');
+      if (first) first.focus();
+    }
   });
 }
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.dropdown')) closeMenus();
+});
+document.addEventListener('keydown', (e) => {
+  const menu = e.target.closest && e.target.closest('.menu:not([hidden])');
+  if (!menu) return;
+  const items = [...menu.querySelectorAll('button')];
+  const index = items.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const next = items[(index +
+      (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
+    if (next) next.focus();
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    if (items[0]) items[0].focus();
+  } else if (e.key === 'End') {
+    e.preventDefault();
+    if (items.length) items[items.length - 1].focus();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMenus();
+    $('context-menu').hidden = true;
+    editor.focus();
+  }
 });
 
 async function exportPng() {
@@ -960,7 +1230,14 @@ async function exportPng() {
   const url = URL.createObjectURL(blob);
   const img = new Image();
   await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
-  const scale = 2;
+  // Cap the raster size: huge diagrams would allocate gigabytes.
+  const MAX_PNG_SIDE = 16000;
+  const MAX_PNG_PIXELS = 120000000;
+  let scale = 2;
+  scale = Math.min(scale,
+    MAX_PNG_SIDE / Math.max(1, img.width),
+    MAX_PNG_SIDE / Math.max(1, img.height),
+    Math.sqrt(MAX_PNG_PIXELS / Math.max(1, img.width * img.height)));
   const canvas = document.createElement('canvas');
   canvas.width = img.width * scale;
   canvas.height = img.height * scale;
@@ -974,14 +1251,18 @@ async function exportPng() {
   if (saved) setStatus(escapeHtml(t('exportedTo', { path: saved })));
 }
 
+let exportInFlight = false;
 async function doExport(format) {
-  if (!format) return;
+  if (!format || exportInFlight) return;
+  exportInFlight = true;
   try {
     if (format === 'png') { await exportPng(); return; }
     const saved = await window.api.exportDiagram(format, getEditorSource(), currentFile || currentExamplePath, currentViewKey, manualLayoutsForCurrentFile());
     if (saved) setStatus(escapeHtml(t('exportedTo', { path: saved })));
   } catch (e) {
     setStatus(`<span class="err">${escapeHtml(t('exportFailed', { error: e.message }))}</span>`);
+  } finally {
+    exportInFlight = false;
   }
 }
 
@@ -997,8 +1278,8 @@ function loadJsonSet(key) {
 const collapsedDirs = loadJsonSet('collapsedDirs');
 const collapsedFiles = loadJsonSet('collapsedFiles');
 function persistCollapsed() {
-  lsSet('collapsedDirs', JSON.stringify([...collapsedDirs]));
-  lsSet('collapsedFiles', JSON.stringify([...collapsedFiles]));
+  lsSet('collapsedDirs', JSON.stringify([...collapsedDirs].slice(-500)));
+  lsSet('collapsedFiles', JSON.stringify([...collapsedFiles].slice(-500)));
 }
 function setSidebarVisible(visible) {
   $('sidebar').hidden = !visible;
@@ -1330,7 +1611,7 @@ function renderFileTree() {
     const isActive = currentFile === file.filePath;
     parts.push(`<div class="tree-file-row">
       <button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
-        ${escapeHtml(file.name)}${file.isFragment ? ' <span class="ws-name">(include)</span>' : ''}
+        ${escapeHtml(file.name)}${file.isFragment ? ` <span class="ws-name">${escapeHtml(t('includeLabel'))}</span>` : ''}
         ${file.workspaceName && !file.isFragment ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
         ${file.isFragment && file.includedBy.length ? `<span class="ws-name">${escapeHtml(t('includedIn'))} ${escapeHtml(file.includedBy.join(', '))}</span>` : ''}
         ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
@@ -1384,9 +1665,14 @@ async function openFolderFile(filePath, viewKey) {
   }
 }
 
+let openFolderInFlight = false;
 async function openFolder() {
-  const data = await window.api.openFolder();
-  if (data) applyFolder(data);
+  if (openFolderInFlight) return;
+  openFolderInFlight = true;
+  try {
+    const data = await window.api.openFolder();
+    if (data) applyFolder(data);
+  } finally { openFolderInFlight = false; }
 }
 function applyFolder(data) {
   folderData = data;
@@ -1495,6 +1781,12 @@ function saveManualPositions(viewKey, positions) {
   const fileKey = currentFile || 'draft';
   all[fileKey] = all[fileKey] || {};
   all[fileKey][viewKey] = { ...(all[fileKey][viewKey] || {}), ...positions };
+  const fileKeys = Object.keys(all);
+  if (fileKeys.length > 20) {
+    for (const key of fileKeys.slice(0, fileKeys.length - 20)) {
+      if (key !== fileKey) delete all[key];
+    }
+  }
   lsSet('manualLayouts', JSON.stringify(all));
 }
 async function resetLayout() {
@@ -1654,6 +1946,23 @@ function applySelection() {
   });
 })();
 
+$('diagram').addEventListener('keydown', (e) => {
+  const node = e.target.closest && e.target.closest('.node');
+  if (!node) return;
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    node.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  } else if (e.key.startsWith('Arrow')) {
+    e.preventDefault();
+    const nodes = [...$('diagram').querySelectorAll('.node')];
+    const index = nodes.indexOf(node);
+    const next = nodes[(index +
+      (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1) +
+      nodes.length) % nodes.length];
+    if (next) next.focus();
+  }
+});
+
 // pan by dragging + ctrl/wheel zoom directly in the diagram
 (() => {
   const viewport = $('diagram-viewport');
@@ -1676,21 +1985,36 @@ function applySelection() {
   }, { passive: false });
 })();
 
-$('btn-close-docs').addEventListener('click', () => { $('docs-overlay').hidden = true; });
+$('btn-close-docs').addEventListener('click', () => closeOverlay('docs-overlay'));
 $('docs-overlay').addEventListener('click', (e) => {
-  if (e.target === $('docs-overlay')) $('docs-overlay').hidden = true;
+  if (e.target === $('docs-overlay')) closeOverlay('docs-overlay');
+});
+document.addEventListener('keydown', (e) => {
+  if (!$('docs-overlay').hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); closeOverlay('docs-overlay'); }
+    trapTab(e, 'docs-overlay');
+  }
+  if (!$('settings-overlay').hidden) trapTab(e, 'settings-overlay');
 });
 renderRecent();
 
 // auto-reload when the file changes on disk (phase 5)
-window.api.onFileChanged(async ({ filePath, content }) => {
-  if (filePath !== currentFile || content === getEditorSource()) return;
-  if (content === lastSavedContent) return; // our own save echoing back
-  if (isDirty) {
-    setStatus(escapeHtml(t('fileChangedDirty')));
+window.api.onFileChanged(async ({ filePath, content, error }) => {
+  if (filePath !== currentFile) return;
+  if (error) {
+    setStatus(`<span class="err">${escapeHtml(t('externalChangeUnreadable', { error }))}</span>`);
     return;
   }
-  setEditorSource(content);
+  if (content === getEditorSource()) return;
+  if (content === lastSavedContent) return; // our own save echoing back
+  if (isDirty) {
+    // Remember the conflict: Ctrl+S must ask before overwriting.
+    externalChangePending = { filePath, content };
+    setStatus(`<span class="err">${escapeHtml(t('fileChangedDirty'))}</span>`);
+    return;
+  }
+  externalChangePending = null;
+  setEditorSource(content, { preserveView: true });
   lastSavedContent = content;
   baseContentHash = hashContent(content);
   await parse();
@@ -1745,8 +2069,10 @@ document.querySelectorAll('input[name="theme"]').forEach(radio => {
   });
 });
 function openSettings(tab) {
+  lastDialogReturnFocus = document.activeElement;
   $('settings-overlay').hidden = false;
   if (tab) switchSettingsTab(tab);
+  $('btn-close-settings').focus();
 }
 function switchSettingsTab(tab) {
   document.querySelectorAll('.settings-tab').forEach(btn =>
@@ -1756,12 +2082,12 @@ function switchSettingsTab(tab) {
 }
 document.querySelectorAll('.settings-tab').forEach(btn =>
   btn.addEventListener('click', () => switchSettingsTab(btn.dataset.tab)));
-$('btn-close-settings').addEventListener('click', () => { $('settings-overlay').hidden = true; });
+$('btn-close-settings').addEventListener('click', () => closeOverlay('settings-overlay'));
 $('settings-overlay').addEventListener('click', (e) => {
-  if (e.target === $('settings-overlay')) $('settings-overlay').hidden = true;
+  if (e.target === $('settings-overlay')) closeOverlay('settings-overlay');
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') $('settings-overlay').hidden = true;
+  if (e.key === 'Escape' && !$('settings-overlay').hidden) closeOverlay('settings-overlay');
   if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); openSettings('general'); }
 });
 $('btn-settings-check').addEventListener('click', async () => {
@@ -2143,7 +2469,7 @@ function showContextMenu(x, y, items) {
   const menu = $('context-menu');
   menu.innerHTML = items.map((item, i) => item.separator
     ? '<div class="menu-sep"></div>'
-    : `<button data-ctx="${i}">${escapeHtml(item.label)}</button>`).join('');
+    : `<button role="menuitem" data-ctx="${i}">${escapeHtml(item.label)}</button>`).join('');
   menu.hidden = false;
   menu.style.left = `${Math.min(x, window.innerWidth - menu.offsetWidth - 8)}px`;
   menu.style.top = `${Math.min(y, window.innerHeight - menu.offsetHeight - 8)}px`;
@@ -2179,8 +2505,8 @@ $('diagram-viewport').addEventListener('contextmenu', (e) => {
       { label: t('fitWindow'), action: zoomFit },
       { label: t('resetLayoutShort'), action: resetLayout },
       { separator: true },
-      { label: 'Export SVG', action: () => doExport('svg') },
-      { label: 'Export PNG', action: () => doExport('png') },
+      { label: t('cmdExport', { label: 'SVG' }), action: () => doExport('svg') },
+      { label: t('cmdExport', { label: 'PNG' }), action: () => doExport('png') },
     ]);
   }
 });
@@ -2212,7 +2538,21 @@ async function navigateHistory(delta) {
   let arrived = false;
   try {
     if (target.file && target.file !== currentFile) {
-      arrived = await openFolderFile(target.file, target.key);
+      const inFolder = folderData &&
+        folderData.files.some(f => f.filePath === target.file);
+      if (inFolder) {
+        arrived = await openFolderFile(target.file, target.key);
+      } else if (confirmDiscard()) {
+        // Opened via dialog/recent/association, not the folder tree:
+        // read it through the known-paths route instead.
+        try {
+          const file = await window.api.readFilePath(target.file);
+          await adoptFile(file.filePath, file.content, target.key);
+          arrived = currentFile === target.file;
+        } catch (err) {
+          setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
+        }
+      }
     } else if (target.example && target.example !== currentExampleName) {
       await loadExample(target.example, target.key); // prompts itself
       arrived = currentExampleName === target.example;
@@ -2245,6 +2585,7 @@ document.addEventListener('keydown', (e) => {
 // ------------------------------------------------- minimap
 let minimapScale = 1;
 let minimapFrame = 0;
+let lastMinimapSvg = null;
 function minimapVisible() { return localStorage.getItem('minimapVisible') !== '0'; }
 function updateMinimap() {
   const minimap = $('minimap');
@@ -2256,7 +2597,13 @@ function updateMinimap() {
   const h = Number(svg.getAttribute('height')) || 500;
   minimapScale = Math.min(200 / (w + 24), 140 / (h + 24));
   const content = $('minimap-content');
-  content.innerHTML = svg.outerHTML;
+  // Duplicating the whole SVG on every showView is expensive on large
+  // diagrams; only re-clone when the SVG actually changed.
+  const svgText = currentViews.find(v => v.key === currentViewKey)?.svg || svg.outerHTML;
+  if (svgText !== lastMinimapSvg) {
+    lastMinimapSvg = svgText;
+    content.innerHTML = svgText;
+  }
   content.style.transform =
     `translate(${12 * minimapScale}px, ${12 * minimapScale}px) scale(${minimapScale})`;
   updateMinimapViewport();
@@ -2318,13 +2665,14 @@ function localizeFindBar() {
 }
 localizeFindBar();
 function computeFindMatches() {
+  findVersion += 1;
   const query = $('find-input').value;
   findMatches = [];
   if (query) {
     const haystack = editor.value.toLowerCase();
     const needle = query.toLowerCase();
     let index = haystack.indexOf(needle);
-    while (index >= 0) {
+    while (index >= 0 && findMatches.length < 10000) {
       findMatches.push({ start: index, end: index + needle.length });
       index = haystack.indexOf(needle, index + Math.max(1, needle.length));
     }
@@ -2386,10 +2734,14 @@ $('replace-all').addEventListener('click', () => {
   if (foldedStarts.size) { unfoldAll(); findCurrent = 0; computeFindMatches(); }
   if (!findMatches.length) return;
   const replacement = $('replace-input').value;
-  let text = editor.value;
-  for (const match of [...findMatches].reverse()) {
-    text = text.slice(0, match.start) + replacement + text.slice(match.end);
+  const parts = [];
+  let last = 0;
+  for (const match of findMatches) {
+    parts.push(editor.value.slice(last, match.start), replacement);
+    last = match.end;
   }
+  parts.push(editor.value.slice(last));
+  const text = parts.join('');
   const count = findMatches.length;
   editor.value = text;
   scheduleParse();
@@ -2420,7 +2772,8 @@ let autocompleteWordStart = 0;
 function currentWord() {
   const pos = editor.selectionStart || 0;
   let start = pos;
-  while (start > 0 && /[A-Za-z0-9_]/.test(editor.value[start - 1])) start--;
+  while (start > 0 && /[A-Za-z0-9_.]/.test(editor.value[start - 1])) start--;
+  while (editor.value[start] === '.') start++;
   return { start, word: editor.value.slice(start, pos) };
 }
 function showAutocomplete(force) {
@@ -2431,10 +2784,24 @@ function showAutocomplete(force) {
   const before = editor.value.slice(lineStart, start);
   if ((before.match(/"/g) || []).length % 2 === 1) { hideAutocomplete(); return; }
   const lower = word.toLowerCase();
+  const elementCandidates = [];
+  for (const e of currentModel.elements) {
+    const kind = e.type || t('elementKind');
+    elementCandidates.push({ text: e.id, kind });
+    // Hierarchical ids: typing "ap" or "sys.ap" should offer sys.app,
+    // and typing "sys." its child segments as full ids.
+    const segments = e.id.split('.');
+    for (let i = 1; i < segments.length; i++) {
+      elementCandidates.push({ text: segments.slice(0, i + 1).join('.'), kind });
+    }
+  }
   const candidates = [
     ...DSL_KEYWORD_COMPLETIONS.map(text => ({ text, kind: t('keywordKind') })),
-    ...currentModel.elements.map(e => ({ text: e.id, kind: e.type || t('elementKind') })),
-  ].filter(c => c.text.toLowerCase().startsWith(lower) && c.text !== word);
+    ...elementCandidates,
+  ].filter(c => c.text !== word && (
+    c.text.toLowerCase().startsWith(lower) ||
+    (!word.includes('.') &&
+      c.text.split('.').pop().toLowerCase().startsWith(lower))));
   const seen = new Set();
   autocompleteItems = candidates.filter(c =>
     !seen.has(c.text) && seen.add(c.text)).slice(0, 12);
@@ -2623,12 +2990,13 @@ function applyEditorFontSize(size) {
 $('settings-font-size').addEventListener('input', (e) =>
   applyEditorFontSize(e.target.value));
 
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 function escapeHtml(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s ?? '').replace(/[&<>"]/g, ch => HTML_ESCAPES[ch]);
 }
 
 (async () => {
+  pruneLocalStorage();
   await loadRecents(); // before anything can add a recent / open a file
   try {
     appVersion = await window.api.appVersion();

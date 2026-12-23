@@ -1,18 +1,29 @@
 {
+  "author": "Martin Hrubý (hrubymar)",
   "bin": {
     "dslviewer": "bin/structurizr.js",
-    "structurizr": "bin/structurizr.js",
-    "dslviewer-mcp": "bin/mcp.js"
+    "dslviewer-mcp": "bin/mcp.js",
+    "structurizr": "bin/structurizr.js"
   },
   "build": {
     "appId": "cz.hruby.dslviewer",
+    "fileAssociations": [
+      {
+        "description": "Structurizr DSL workspace",
+        "ext": "dsl",
+        "name": "Structurizr DSL",
+        "role": "Editor"
+      }
+    ],
     "files": [
       "src/**/*",
       "bin/**/*",
       "examples/**/*",
       "package.json",
       "node_modules/elkjs/**/*",
-      "THIRD-PARTY-NOTICES.md"
+      "THIRD-PARTY-NOTICES.md",
+      "LICENSE",
+      "README.md"
     ],
     "linux": {
       "category": "Development",
@@ -31,15 +42,10 @@
       "target": [
         "nsis"
       ]
-    },
-    "fileAssociations": [
-      {
-        "ext": "dsl",
-        "name": "Structurizr DSL",
-        "description": "Structurizr DSL workspace",
-        "role": "Editor"
-      }
-    ]
+    }
+  },
+  "dependencies": {
+    "elkjs": "0.12.2"
   },
   "description": "DSLViewer - prohlížeč a editor Structurizr DSL (C4 model) v Node.js a Electronu",
   "devDependencies": {
@@ -61,8 +67,5 @@
     "start": "electron .",
     "test": "node --test \"test/*.test.js\""
   },
-  "version": "0.28.0",
-  "dependencies": {
-    "elkjs": "0.12.2"
-  }
+  "version": "0.29.0"
 }

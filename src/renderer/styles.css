@@ -156,8 +156,6 @@ button.tree-dir { display: block; width: calc(100% - 12px); text-align: left; bo
   background: transparent; cursor: pointer; font: inherit; padding: 2px 0; }
 .tree-file-row { display: flex; align-items: stretch; }
 .tree-file-row .tree-file { flex: 1; }
-.tree-caret { border: 0; background: transparent; color: inherit; cursor: pointer;
-  padding: 2px 4px; font-size: 12px; opacity: .75; }
 .tree-file {
   display: block; width: 100%; text-align: left; background: transparent; border: 0;
   padding: 5px 8px; border-radius: 6px; color: var(--fg); cursor: pointer;
@@ -167,7 +165,6 @@ button.tree-dir { display: block; width: calc(100% - 12px); text-align: left; bo
 .tree-file .ws-name, .tree-item .ws-name { color: var(--fg-muted); font-size: 12px; }
 .tree-file .ws-name { display: block; }
 .tree-file .file-error { color: var(--error); font-size: 12px; display: block; }
-.tree-views { margin: 0 0 6px 18px; border-left: 1px solid var(--border); }
 .tree-view {
   display: block; width: 100%; text-align: left; background: transparent; border: 0;
   padding: 3px 8px; border-radius: 6px; color: var(--fg-muted); cursor: pointer; font-size: 12.5px;
@@ -209,7 +206,8 @@ button.tree-dir { display: block; width: calc(100% - 12px); text-align: left; bo
 .gutter-marker { width: 12px; font-size: 10px; cursor: pointer; }
 .gutter-marker.error { color: var(--error-strong); }
 .gutter-marker.warning { color: var(--warning-strong); }
-.gutter-fold { width: 14px; cursor: pointer; opacity: .8; text-align: center; }
+.gutter-fold { width: 14px; cursor: pointer; opacity: .8; text-align: center;
+  background: transparent; border: 0; padding: 0; color: inherit; font: inherit; }
 .gutter-fold:hover { opacity: 1; color: var(--accent); }
 .gutter-num { min-width: 26px; }
 #line-bubble {
@@ -471,3 +469,8 @@ main:has(#welcome:not([hidden])) #minimap { display: none; }
 #model-panel[hidden] { display: none; }
 #model-search { margin: 8px; padding: 6px 8px; }
 #model-tree { flex: 1; overflow: auto; padding: 0 6px 10px; }
+
+/* editor focus indicator (textarea itself is transparent) */
+.editor-wrap:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+#diagram .node:focus { outline: none; filter: brightness(1.08) drop-shadow(0 0 3px var(--accent)); }
+.menu button:focus-visible, #context-menu button:focus-visible { background: var(--accent-soft); }

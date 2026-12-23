@@ -1,6 +1,6 @@
 # Parity audit vs structurizr/structurizr
 
-Datum: 2026-12-23 · DSLViewer 0.6.1 · upstream commit `415f497` (2026-12-12)
+Datum: 2026-12-23 · DSLViewer 0.29.0 (přepočet 2026-12-23 po třetím auditu: 107/107 fixture parsováno, 79 bez varování — pokles z 82 je z nových varování pro dříve tiše ignorované konstrukty, např. group uvnitř prvku) · upstream commit `415f497` (2026-12-12)
 Metoda: `node tools/parity.js` proti lokálnímu checkoutu originálu
 (bez JVM: upstream DSL fixture + golden DSL/JSON páry + JSON round-trip).
 Přímé porovnání výstupu Java parseru na stejných vstupech zatím neproběhlo
@@ -29,13 +29,13 @@ samostatně, ne z reálných workspace souborů.
 | Modul originálu | Stav v DSLVieweru |
 |---|---|
 | core (model, views, styly) | Částečná: datový model a view resolution ano; chybí hydrate/trim pravidla, validace unikátnosti jmen, část defaultů v JSON |
-| dsl (parser) | Dobrá pro běžné DSL: prvky, vztahy, archetypy vč. default, `!include` soubor/adresář, `!const`/`!var`, identifikátory, `!elements`, `!element`, implied relationships (výchozí jako originál), `!docs`/`!decisions`, lokální extends. Chybí: `!script`, `!plugin`, `!components`, `!relationships`, extends/include z URL, přesné chybové hlášky |
-| export | Mermaid, PlantUML C4 + legenda, DOT, WSD, Ilograph, JSON, téma, DSL, SVG/PNG. Chybí: PlantUML Structurizr styl, animace jako rámce, statický web, Kroki |
+| dsl (parser) | Dobrá pro běžné DSL: prvky, vztahy, archetypy vč. default, `!include` soubor/adresář, `!const`/`!var`, identifikátory, `!elements`, `!element`, implied relationships (výchozí jako originál), `!docs`/`!decisions`, lokální extends. Chybí: `!script`, `!plugin`, extends/include z URL, přesné chybové hlášky |
+| export | Mermaid, PlantUML C4 + legenda, DOT, WSD, Ilograph, JSON, téma, DSL, SVG/PNG, statický web. Chybí: PlantUML Structurizr styl, animace jako rámce (jen statické odznaky kroků v SVG), Kroki render |
 | import | Dokumentace a ADR (Markdown) ano; obrázky/Kroki/Mermaid/PlantUML image views jen jako zdroj, bez renderu |
 | inspection | Většina pravidel ano (subset ~20), chybí severity strategie a embedded view pravidla |
-| client (Workspace API) | Neportováno (push/pull/lock, šifrování) |
-| component (finder) | Neportováno |
-| autolayout (Graphviz) | Vlastní vrstvený layout, ne Graphviz; kvalita hran/routing slabší |
+| client (Workspace API) | push/pull/lock/unlock + merge layoutu ano; šifrování ne |
+| component (finder) | TS/JS finder ano (`!components`, CLI `components`); ostatní jazyky originálu ne |
+| autolayout (Graphviz) | ELK layered + ortogonální routing; vlastní vrstvený layout/grid jako fallback pro husté grafy nad prahem složitosti |
 | themes (16 témat, 5 509 ikon) | Styly a téma JSON ano, balíček ikon ne |
 | application (server + web UI) | Vědomě neportováno; místo toho Electron desktop (editor se zvýrazněním, složky, auto-reload, aktualizace) |
 
@@ -45,9 +45,9 @@ Pro **běžné C4 workspace v DSL/JSON** (model, pohledy, styly, dokumentace,
 exporty) implementace originálu odpovídá funkčně, ne bitově: stejné soubory
 se otevřou a dají stejné prvky/pohledy, drobné rozdíly jsou v implied
 vztazích u deploymentu, názvech instancí a layoutu diagramů.
-Pro **plnou paritu** chybí hlavně: skriptování a pluginy v DSL, component
-finder, Workspace API klient, témata s ikonami, ruční layout diagramů
-(fáze 6) a serverová část (vědomě mimo rozsah).
+Pro **plnou paritu** chybí hlavně: skriptování a pluginy v DSL, témata
+s ikonami, plný editor ručního layoutu (přetahování prvků ano),
+přehrávání kroků animace a serverová část (vědomě mimo rozsah).
 
 ## Opravy z tohoto auditu (0.6.1)
 
@@ -85,3 +85,27 @@ finder, Workspace API klient, témata s ikonami, ruční layout diagramů
   synchronně), zvýrazňování celého souboru při scrollu editoru,
   IPC stále umožňuje číst/zapisovat libovolný .dsl/.json soubor
   (renderer je lokální, CSP + sandbox drží).
+
+## Audit 3 (0.29.0) — layout/render + packaging
+
+- Husté grafy už neblokují hlavní proces v ELK desítky sekund: nad prahem
+  složitosti (prvky > 400, vztahy > 1 500, nebo hustota > 10 vztahů/prvek
+  od 50 prvků) se použije rychlý vrstvený/grid fallback. Měřeno:
+  complete 60/3540 52 s → ~0,75 s, dense 200/3060 30,2 s → ~0,44 s,
+  cyklický 835/2505 31,7 s → ~0,27 s; autolayout řetěz 835 8,7 s → ~0,2 s
+  a 5 000 (dřív nedoběhl za 5 min) → ~0,3 s.
+- Sanitizace čísel stylu/souřadnic (NaN/záporné → default/clamp),
+  ortogonální routing podle skutečné velikosti uzlu, zalamování dlouhých
+  slov/popisků, všech 15 tvarů prvků, group boxy, branding/terminology
+  a statické odznaky kroků animace v SVG, inline fontSize v exportech.
+- Deployment export používá stejnou normalizaci jako UI (orphan/cycle/
+  leaf), plátna jsou omezená (deployment i star se zalamují do řádků/
+  mřížky místo šířek přes 200 000 px).
+- Exportované SVG vkládá jen bezpečné obrázky (data:image/png|jpeg|gif,
+  relativní raster); vzdálené/absolutní/skriptovatelné zdroje se odmítnou.
+- Packaging: LICENSE (Apache-2.0) v repu i v balení, README v balení,
+  asociace jen `.dsl` (`.json` záměrně ne), příklad big-bank bez varování
+  a s hranami v deployment pohledu.
+- Známé zbývající: ikona aplikace chybí (electron-builder potřebuje
+  binární png/ico/icns), PNG export v rendereru nemá limit velikosti
+  canvasu, přehrávání animace v UI není.

@@ -60,6 +60,9 @@ workspace "Big Bank plc" "Zkrácený příklad podle oficiálního Big Bank plc 
                 }
             }
         }
+        liveMobileAppInstance -> liveApiApplicationInstance "Makes API calls to" "JSON/HTTPS"
+        liveWebApplicationInstance -> liveApiApplicationInstance "Makes API calls to" "JSON/HTTPS"
+        liveApiApplicationInstance -> liveDatabaseInstance "Reads from and writes to" "JDBC"
     }
 
     views {
@@ -88,7 +91,7 @@ workspace "Big Bank plc" "Zkrácený příklad podle oficiálního Big Bank plc 
             autoLayout lr
         }
 
-        dynamic internetBankingSystem "SignIn" {
+        dynamic * "SignIn" {
             customer -> webApplication "Visits bigbank.com/ib using" "HTTPS"
             customer -> singlePageApplication "Views account balances"
             singlePageApplication -> signinController "Makes API calls to" "JSON/HTTPS"

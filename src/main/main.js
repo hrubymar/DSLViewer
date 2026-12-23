@@ -1,11 +1,13 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, session } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const updater = require('./updater');
 const {
   scanFolder, isInsideFolder, escapeCssAttrValue, atomicWriteFileSync,
   dependencySignature, normalizeDeploymentResolved, parseWorkspaceTracked,
+  sourceTooLarge, readTextFileLimited, validateDroppedPath,
+  sanitizeRecentsList, isPathInsideRoot,
 } = require('./folder');
 const { scanDslSource } = require('../core/scan');
 const fs = require('node:fs');
@@ -36,7 +38,7 @@ const MAIN_I18N = {
     onlyDslJsonOpen: 'Only .dsl/.json/.txt files can be opened.',
     onlyDslJsonSave: 'Only .dsl/.json/.txt files can be saved.',
     unknownFormat: 'Unknown format: {format}', noViewExport: 'The workspace has no view to export.',
-    dropOnly: 'Only a .dsl/.json/.txt file or a folder can be dropped.',
+    dropOnly: 'Only a .dsl/.json file or a non-system folder can be dropped.',
     unknownExample: 'Unknown example: {name}',
     updateInstalling: 'Update installation is already running.',
     noUpdateReady: 'No update is ready to download.',
@@ -44,7 +46,6 @@ const MAIN_I18N = {
     appimageReplaced: 'The new version was installed; the app will restart.',
     dmgOpened: 'The installer package was opened — drag DSLViewer into Applications.',
     packageOpened: 'The installer was downloaded and opened: {path}',
-    downloadFailed: 'Downloading the installer failed: {detail}',
     autoComponents: 'Components (automatic)',
     unsupportedFile: 'Unsupported file type: {name}. Open a .dsl, .json or .txt file.',
     fileTooLarge: 'The file is too large (limit {limit} MB).',
@@ -58,6 +59,8 @@ const MAIN_I18N = {
     updateBadInstallerType: 'Unexpected installer type; the update was stopped.',
     updateUntrustedUrl: 'The installer download address is not trusted; the update was stopped.',
     updateInstallFailed: 'Installing the update failed: {detail}',
+    updateTruncated: 'The installer download was truncated (size mismatch); installation was stopped.',
+    exportInProgress: 'An export is already in progress.',
   },
   cs: {
     file: 'Soubor', openDsl: 'Otevřít DSL…', openFolder: 'Otevřít složku…', save: 'Uložit',
@@ -74,7 +77,7 @@ const MAIN_I18N = {
     onlyDslJsonOpen: 'Lze otevřít jen .dsl/.json/.txt soubor.',
     onlyDslJsonSave: 'Lze uložit jen .dsl/.json/.txt soubor.',
     unknownFormat: 'Neznámý formát: {format}', noViewExport: 'Workspace nemá žádný pohled k exportu.',
-    dropOnly: 'Přetáhnout lze jen .dsl/.json/.txt soubor nebo složku.',
+    dropOnly: 'Přetáhnout lze jen .dsl/.json soubor nebo nesystémovou složku.',
     unknownExample: 'Neznámý příklad: {name}',
     updateInstalling: 'Instalace aktualizace už běží.',
     noUpdateReady: 'Není připravená žádná aktualizace ke stažení.',
@@ -82,7 +85,6 @@ const MAIN_I18N = {
     appimageReplaced: 'Nová verze byla nainstalována, aplikace se restartuje.',
     dmgOpened: 'Otevřel se instalační balíček — přetáhni DSLViewer do složky Aplikace.',
     packageOpened: 'Instalátor byl stažen a otevřen: {path}',
-    downloadFailed: 'Stažení instalátoru selhalo: {detail}',
     autoComponents: 'Komponenty (automaticky)',
     unsupportedFile: 'Nepodporovaný typ souboru: {name}. Otevři soubor .dsl, .json nebo .txt.',
     fileTooLarge: 'Soubor je příliš velký (limit {limit} MB).',
@@ -96,6 +98,8 @@ const MAIN_I18N = {
     updateBadInstallerType: 'Nečekaný typ instalátoru, aktualizace byla zastavena.',
     updateUntrustedUrl: 'Instalátor nemá důvěryhodnou adresu ke stažení, aktualizace byla zastavena.',
     updateInstallFailed: 'Instalace aktualizace selhala: {detail}',
+    updateTruncated: 'Stahování instalátoru bylo useknuté (nesouhlasí velikost); instalace byla zastavena.',
+    exportInProgress: 'Export už probíhá.',
   },
   hr: {
     file: 'Datoteka', openDsl: 'Otvori DSL…', openFolder: 'Otvori mapu…', save: 'Spremi',
@@ -112,7 +116,7 @@ const MAIN_I18N = {
     onlyDslJsonOpen: 'Mogu se otvoriti samo .dsl/.json/.txt datoteke.',
     onlyDslJsonSave: 'Mogu se spremiti samo .dsl/.json/.txt datoteke.',
     unknownFormat: 'Nepoznat format: {format}', noViewExport: 'Radni prostor nema prikaz za izvoz.',
-    dropOnly: 'Može se ispustiti samo .dsl/.json/.txt datoteka ili mapa.',
+    dropOnly: 'Može se ispustiti samo .dsl/.json datoteka ili nesustavna mapa.',
     unknownExample: 'Nepoznat primjer: {name}',
     updateInstalling: 'Instalacija ažuriranja već traje.',
     noUpdateReady: 'Nijedno ažuriranje nije spremno za preuzimanje.',
@@ -120,7 +124,6 @@ const MAIN_I18N = {
     appimageReplaced: 'Nova verzija je instalirana; aplikacija će se ponovno pokrenuti.',
     dmgOpened: 'Instalacijski paket je otvoren — povuci DSLViewer u Aplikacije.',
     packageOpened: 'Instalacijski program je preuzet i otvoren: {path}',
-    downloadFailed: 'Preuzimanje instalacijskog programa nije uspjelo: {detail}',
     autoComponents: 'Komponente (automatski)',
     unsupportedFile: 'Nepodržana vrsta datoteke: {name}. Otvori .dsl, .json ili .txt datoteku.',
     fileTooLarge: 'Datoteka je prevelika (ograničenje {limit} MB).',
@@ -134,6 +137,8 @@ const MAIN_I18N = {
     updateBadInstallerType: 'Neočekivana vrsta instalacijskog programa; ažuriranje je zaustavljeno.',
     updateUntrustedUrl: 'Adresa za preuzimanje instalacijskog programa nije pouzdana; ažuriranje je zaustavljeno.',
     updateInstallFailed: 'Instalacija ažuriranja nije uspjela: {detail}',
+    updateTruncated: 'Preuzimanje instalacijskog programa je prekinuto (veličina se ne podudara); instalacija je zaustavljena.',
+    exportInProgress: 'Izvoz je već u tijeku.',
   },
 };
 let currentLang = 'en';
@@ -404,7 +409,7 @@ function buildMenu() {
 // arbitrary .dsl/.json paths on disk.
 const WORKSPACE_EXT = /\.(dsl|json|txt)$/i;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const knownPaths = new Set();
+const knownPaths = new Map(); // resolved path -> last-used timestamp
 let openedFolderRoot = null;
 let recentsCache = null;
 
@@ -414,6 +419,7 @@ function recentsFile() {
 function loadRecents() {
   if (recentsCache) return recentsCache;
   try {
+    if (fs.statSync(recentsFile()).size > 64 * 1024) throw new Error('recents too large');
     const parsed = JSON.parse(fs.readFileSync(recentsFile(), 'utf8'));
     recentsCache = Array.isArray(parsed.recent)
       ? parsed.recent.filter(p => typeof p === 'string') : [];
@@ -426,23 +432,56 @@ function saveRecents() {
   try {
     fs.mkdirSync(path.dirname(recentsFile()), { recursive: true });
     atomicWriteFileSync(recentsFile(),
-      JSON.stringify({ recent: recentsCache || [] }, null, 2));
+      JSON.stringify({ recent: recentsCache || [] }, null, 2),
+      { followSymlink: false });
   } catch {}
 }
 function getRecents() {
   return loadRecents() || [];
 }
+const MAX_KNOWN_PATHS = 500;
 function rememberKnown(filePath) {
-  if (filePath) knownPaths.add(path.resolve(filePath));
+  if (filePath) {
+    const resolved = path.resolve(filePath);
+    knownPaths.delete(resolved);
+    knownPaths.set(resolved, Date.now());
+    while (knownPaths.size > MAX_KNOWN_PATHS) {
+      knownPaths.delete(knownPaths.keys().next().value);
+    }
+  }
   return filePath;
+}
+/** Forget paths under a folder that is no longer the opened folder. */
+function forgetKnownUnder(root) {
+  if (!root) return;
+  const recents = new Set(getRecents().map(p => path.resolve(p)));
+  for (const known of [...knownPaths.keys()]) {
+    if (!recents.has(known) && isPathInsideRoot(root, known)) {
+      knownPaths.delete(known);
+    }
+  }
 }
 function isKnownPath(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
   const resolved = path.resolve(filePath);
-  if (knownPaths.has(resolved)) return true;
+  if (knownPaths.has(resolved)) { rememberKnown(resolved); return true; }
   if (getRecents().some(p => path.resolve(p) === resolved)) return true;
-  if (openedFolderRoot && isInsideFolder(openedFolderRoot, resolved)) return true;
+  // Blanket opened-folder access is read-only and only for workspace
+  // files (not hidden configs or .txt) inside that folder.
+  if (openedFolderRoot && /\.(dsl|json)$/i.test(resolved) &&
+      !path.basename(resolved).startsWith('.') &&
+      isInsideFolder(openedFolderRoot, resolved)) return true;
   return false;
+}
+/** Writing is stricter than reading: only a file the app itself
+ *  handed out (dialog/drop/association/folder tree) or a recent may
+ *  be overwritten without a save dialog. Being inside the opened
+ *  folder is not enough to overwrite e.g. a config .json there. */
+function isWritablePath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const resolved = path.resolve(filePath);
+  return knownPaths.has(resolved) ||
+    getRecents().some(p => path.resolve(p) === resolved);
 }
 function addRecent(filePath) {
   if (!filePath || !isKnownPath(filePath)) return getRecents();
@@ -452,14 +491,11 @@ function addRecent(filePath) {
   saveRecents();
   return recentsCache;
 }
-/** One-time migration of the renderer's legacy localStorage recents. */
+/** One-time migration of the renderer's legacy localStorage recents.
+ *  Only existing .dsl/.json files outside system/hidden locations. */
 function importLegacyRecents(list) {
   if (loadRecents() !== null) return recentsCache;
-  const valid = (Array.isArray(list) ? list : [])
-    .filter(p => typeof p === 'string' && path.isAbsolute(p) && WORKSPACE_EXT.test(p))
-    .filter(p => { try { return fs.statSync(p).isFile(); } catch { return false; } })
-    .slice(0, 10);
-  recentsCache = [...new Set(valid.map(p => path.resolve(p)))];
+  recentsCache = sanitizeRecentsList(list, { homeDir: app.getPath('home') });
   saveRecents();
   return recentsCache;
 }
@@ -468,21 +504,38 @@ function readWorkspaceFile(filePath) {
   if (!WORKSPACE_EXT.test(filePath || '')) {
     throw new Error(mt('unsupportedFile', { name: path.basename(String(filePath || '')) }));
   }
-  const stat = fs.statSync(filePath);
-  if (!stat.isFile()) throw new Error(mt('unsupportedFile', { name: path.basename(filePath) }));
-  if (stat.size > MAX_FILE_BYTES) {
-    throw new Error(mt('fileTooLarge', { limit: MAX_FILE_BYTES / 1024 / 1024 }));
+  try {
+    return readTextFileLimited(filePath, MAX_FILE_BYTES);
+  } catch (e) {
+    if (e.code === 'too-large') {
+      throw new Error(mt('fileTooLarge', { limit: MAX_FILE_BYTES / 1024 / 1024 }));
+    }
+    if (e.code === 'binary' || e.code === 'not-file') {
+      throw new Error(mt('unsupportedFile', { name: path.basename(filePath) }));
+    }
+    throw e;
   }
-  const content = fs.readFileSync(filePath, 'utf8');
-  if (content.includes('\0')) {
-    throw new Error(mt('unsupportedFile', { name: path.basename(filePath) }));
-  }
-  return content;
 }
 function checkSourceSize(source) {
-  if (typeof source !== 'string' || source.length > MAX_FILE_BYTES) {
+  // Byte length, not char count: multibyte text must not slip past.
+  if (typeof source !== 'string' || sourceTooLarge(source, MAX_FILE_BYTES)) {
     throw new Error(mt('fileTooLarge', { limit: MAX_FILE_BYTES / 1024 / 1024 }));
   }
+}
+/**
+ * Confinement for !include/!docs/extends/!components during parse and
+ * export: the opened folder, the opened file's directory, and exact
+ * files already handed out. A draft with no file gets no file access.
+ */
+function confinementOptions(basePath, lang) {
+  const roots = [];
+  if (openedFolderRoot) roots.push(openedFolderRoot);
+  if (basePath) roots.push(path.dirname(path.resolve(basePath)));
+  return {
+    roots,
+    allowedFiles: [...knownPaths.keys(), ...getRecents()],
+    lang: lang || currentLang,
+  };
 }
 /** Manual layouts come from renderer storage: keep only sane numbers. */
 function sanitizeManualLayouts(input) {
@@ -523,6 +576,12 @@ function createWindow() {
       sandbox: true,
     },
   });
+  // The app needs no camera/mic/geolocation/notifications/etc.
+  session.defaultSession.setPermissionRequestHandler(
+    (_webContents, _permission, callback) => callback(false));
+  if (session.defaultSession.setPermissionCheckHandler) {
+    session.defaultSession.setPermissionCheckHandler(() => false);
+  }
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     openExternalSafe(url);
     return { action: 'deny' };
@@ -561,7 +620,10 @@ ipcMain.handle('set-language', (_event, lang) => {
 // SVG is rendered, from the cached workspace + resolved view. The cache
 // is invalidated when any file the workspace includes changes on disk.
 let parseCache = null; // {key, workspace, viewData, result, svgs, deps, depsSig}
+let parseGeneration = 0;
+let watchDepsGeneration = 0;
 ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyViewKey, lang) => {
+  const generation = ++parseGeneration;
   try {
     checkSourceSize(source);
     const basePath = allowedBasePath(filePath);
@@ -591,9 +653,16 @@ ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyView
         const target = views.find(v => v.key === targetKey);
         if (target) target.svg = svgs.get(svgKey);
       }
+      if (parseCache && parseCache.depsSig !== dependencySignature(parseCache.deps)) {
+        parseCache = null; // a dependency changed while rendering
+      }
       return { ok: true, result: { ...result, views } };
     }
-    const { workspace: parsed, deps } = parseWorkspaceTracked(source, basePath);
+    const { workspace: parsed, deps } = parseWorkspaceTracked(
+      source, basePath, confinementOptions(basePath, language));
+    // Signature BEFORE the await: if a dependency changes while
+    // summarizing, the result must not be cached as current.
+    const depsSigBefore = dependencySignature(deps);
     const { result, workspace, viewData } = await summarize(
       parsed, layouts, viewKey, source, language);
     const svgs = new Map();
@@ -602,13 +671,16 @@ ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyView
         svgs.set(`${v.key}\0${JSON.stringify(layouts[v.key] || null)}`, v.svg);
       }
     }
-    parseCache = { key, workspace, viewData, result, svgs, deps,
-      depsSig: dependencySignature(deps) };
-    updateWatchDependencies(deps);
+    if (generation === parseGeneration &&
+        dependencySignature(deps) === depsSigBefore) {
+      parseCache = { key, workspace, viewData, result, svgs, deps,
+        depsSig: depsSigBefore };
+    }
+    updateWatchDependencies(deps, generation);
     return { ok: true, result };
   } catch (e) {
-    parseCache = null;
-    if (e && e.deps) updateWatchDependencies(e.deps);
+    if (generation === parseGeneration) parseCache = null;
+    if (e && e.deps) updateWatchDependencies(e.deps, generation);
     let scanned = null;
     try { scanned = scanDslSource(source); } catch {}
     return { ok: false, error: e.message, scanned };
@@ -637,7 +709,7 @@ ipcMain.handle('open-file', async () => {
 });
 
 async function scanAndRemember(root) {
-  const data = await scanFolder(root);
+  const data = await scanFolder(root, currentLang);
   for (const file of data.files) rememberKnown(file.filePath);
   return data;
 }
@@ -648,6 +720,9 @@ ipcMain.handle('open-folder', async () => {
     properties: ['openDirectory'],
   });
   if (canceled || !filePaths.length) return null;
+  if (openedFolderRoot && openedFolderRoot !== filePaths[0]) {
+    forgetKnownUnder(openedFolderRoot);
+  }
   openedFolderRoot = filePaths[0];
   return scanAndRemember(openedFolderRoot);
 });
@@ -727,8 +802,20 @@ function scheduleWatchCheck(generation, attempt = 0) {
     const { filePath } = watchState;
     let content;
     try {
-      content = fs.readFileSync(filePath, 'utf8');
-    } catch {
+      content = readTextFileLimited(filePath, MAX_FILE_BYTES);
+    } catch (e) {
+      if (e.code === 'too-large' || e.code === 'binary' || e.code === 'not-file') {
+        // Never push an oversized/binary file through IPC.
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('file-changed', {
+            filePath,
+            error: e.code === 'too-large'
+              ? mt('fileTooLarge', { limit: MAX_FILE_BYTES / 1024 / 1024 })
+              : mt('unsupportedFile', { name: path.basename(filePath) }),
+          });
+        }
+        return;
+      }
       // Temporarily missing mid-rename: retry a few times.
       if (attempt < 5) scheduleWatchCheck(generation, attempt + 1);
       return;
@@ -754,8 +841,11 @@ function scheduleWatchCheck(generation, attempt = 0) {
 }
 
 /** Called after each parse with the files the workspace includes. */
-function updateWatchDependencies(deps) {
+function updateWatchDependencies(deps, generation) {
   if (!watchState) return;
+  // A stale parse finishing late must not rewind the watched deps.
+  if (generation !== undefined && generation < watchDepsGeneration) return;
+  if (generation !== undefined) watchDepsGeneration = generation;
   const next = [...new Set((deps || []).map(d => path.resolve(d)))]
     .filter(d => d !== path.resolve(watchState.filePath));
   const current = watchState.deps;
@@ -777,7 +867,7 @@ ipcMain.handle('watch-file', (_event, filePath) => {
     return false;
   }
   let lastContent = null;
-  try { lastContent = fs.readFileSync(filePath, 'utf8'); } catch {}
+  try { lastContent = readTextFileLimited(filePath, MAX_FILE_BYTES); } catch {}
   watchState = {
     filePath, deps: [], depsSig: dependencySignature([]), watchers: [],
     generation: ++watchGeneration, lastContent,
@@ -789,7 +879,7 @@ ipcMain.handle('watch-file', (_event, filePath) => {
 ipcMain.handle('save-file', async (_event, filePath, content) => {
   checkSourceSize(content);
   let target = filePath;
-  if (target && !isKnownPath(target)) target = null; // force the dialog
+  if (target && !isWritablePath(target)) target = null; // force the dialog
   if (!target) {
     const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
       title: mt('saveDslTitle'),
@@ -814,16 +904,31 @@ ipcMain.handle('save-file', async (_event, filePath, content) => {
   return target;
 });
 
+let exportInFlight = false;
 ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey, manualLayouts) => {
-  const format = FORMATS[formatName];
+  if (exportInFlight) throw new Error(mt('exportInProgress'));
+  // Own-property lookup only: 'constructor'/'__proto__' are not formats.
+  const format = typeof formatName === 'string' &&
+    Object.prototype.hasOwnProperty.call(FORMATS, formatName)
+    ? FORMATS[formatName] : null;
   if (!format) throw new Error(mt('unknownFormat', { format: formatName }));
+  exportInFlight = true;
+  try {
+    return await exportOnce(format, formatName, source, filePath, viewKey, manualLayouts);
+  } finally {
+    exportInFlight = false;
+  }
+});
+
+async function exportOnce(format, formatName, source, filePath, viewKey, manualLayouts) {
   checkSourceSize(source);
   const basePath = allowedBasePath(filePath);
   // Same preparation as the displayed diagram: clamped styles, the
   // synthetic components view when the file has no views, deployment
   // normalization and the manual layout the user arranged on screen.
   const workspace = ensureSyntheticView(
-    clampStyles(parseWorkspaceTracked(source, basePath).workspace), currentLang);
+    clampStyles(parseWorkspaceTracked(source, basePath,
+      confinementOptions(basePath)).workspace), currentLang);
   const view = workspace.views.find(v => v.key === viewKey) || workspace.views[0];
   if (format.perView && !view) throw new Error(mt('noViewExport'));
   let content;
@@ -852,7 +957,7 @@ ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey, m
     ? chosen : `${chosen}.${format.ext}`;
   atomicWriteFileSync(target, content);
   return target;
-});
+}
 
 ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
   // PNG export only: fixed extension, sanitized name, size/magic check.
@@ -878,16 +983,18 @@ ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
 });
 
 ipcMain.handle('open-dropped', async (_event, filePath) => {
-  if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
-    throw new Error(mt('dropOnly'));
-  }
-  const stat = fs.statSync(filePath);
-  if (stat.isDirectory()) {
+  // The renderer can call this with any string, so a drop is only
+  // honoured for an existing .dsl/.json file or a non-system folder
+  // (no roots, home itself, hidden configs, .txt). A real OS drop of
+  // a workspace file/folder passes; openDropped('/') does not.
+  const verdict = validateDroppedPath(filePath, { homeDir: app.getPath('home') });
+  if (!verdict.ok) throw new Error(mt('dropOnly'));
+  if (verdict.kind === 'folder') {
+    if (openedFolderRoot && openedFolderRoot !== filePath) {
+      forgetKnownUnder(openedFolderRoot);
+    }
     openedFolderRoot = filePath;
     return { kind: 'folder', data: await scanAndRemember(filePath) };
-  }
-  if (!WORKSPACE_EXT.test(filePath)) {
-    throw new Error(mt('dropOnly'));
   }
   rememberKnown(filePath);
   return { kind: 'file', filePath, content: readWorkspaceFile(filePath) };
@@ -897,21 +1004,47 @@ ipcMain.handle('load-example', (_event, name) => {
   if (!['getting-started', 'big-bank'].includes(name)) throw new Error(mt('unknownExample', { name }));
   const file = path.join(__dirname, '..', '..', 'examples', `${name}.dsl`);
   rememberKnown(file);
-  return { filePath: file, content: fs.readFileSync(file, 'utf8') };
+  return { filePath: file, content: readTextFileLimited(file, MAX_FILE_BYTES) };
 });
 
 // ------------------------------------------------------------- updates
 let pendingUpdate = null;
 
+let updateCheckInFlight = null;
+let updateCheckManual = false;
 async function runUpdateCheck(manual) {
-  const result = await updater.checkForUpdate(app.getVersion(), process.platform, process.arch);
-  // Clear any stale pending update: only a fresh update-available with
-  // a downloadable asset may be installed.
-  pendingUpdate = (result.status === 'update-available' && result.asset) ? result : null;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-status', { ...result, manual: !!manual });
+  // Concurrent checks coalesce: a second caller must not overwrite
+  // pendingUpdate with a stale result or leave the status hanging.
+  if (manual) updateCheckManual = true;
+  if (updateCheckInFlight) return updateCheckInFlight;
+  updateCheckInFlight = (async () => {
+    let result;
+    try {
+      result = await updater.checkForUpdate(
+        app.getVersion(), process.platform, process.arch, undefined,
+        { isAppImage: !!process.env.APPIMAGE });
+    } catch (e) {
+      result = { status: 'error', messageKey: 'updateCheckFailedDetail',
+        messageParams: { detail: e.message },
+        message: `Update check failed: ${e.message}` };
+    }
+    // Clear any stale pending update: only a fresh update-available
+    // with a downloadable asset may be installed.
+    pendingUpdate = (result.status === 'update-available' && result.asset)
+      ? result : null;
+    const wasManual = updateCheckManual;
+    updateCheckManual = false;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-status',
+        { ...result, manual: wasManual });
+    }
+    return result;
+  })();
+  try {
+    return await updateCheckInFlight;
+  } finally {
+    updateCheckInFlight = null;
   }
-  return result;
 }
 
 ipcMain.handle('app-version', () => app.getVersion());
@@ -920,9 +1053,12 @@ ipcMain.handle('check-update', () => runUpdateCheck(true));
 let installingUpdate = false;
 
 /** Spawn detached, but surface an immediate spawn failure. */
-function spawnDetached(command) {
+function spawnDetached(command, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, [], { detached: true, stdio: 'ignore' });
+    const child = spawn(command, [], {
+      detached: true, stdio: 'ignore',
+      env: env ? { ...process.env, ...env } : process.env,
+    });
     let settled = false;
     child.on('error', (e) => {
       if (!settled) { settled = true; reject(e); }
@@ -974,8 +1110,14 @@ ipcMain.handle('install-update', async () => {
         fs.chmodSync(staged, 0o755);
       }
       fs.renameSync(staged, target);
+      // Release the single-instance lock before spawning the new
+      // AppImage, or it would see this instance, forward to it and
+      // quit — and then this instance quits too, leaving no app.
+      // The env flag also makes the new instance retry the lock for
+      // a few seconds in case we have not exited yet.
+      try { app.releaseSingleInstanceLock(); } catch {}
       try {
-        await spawnDetached(target);
+        await spawnDetached(target, { DSLVIEWER_UPDATE_RELAUNCH: '1' });
       } catch (e) {
         try { fs.copyFileSync(backup, target); fs.chmodSync(target, 0o755); } catch {}
         throw e;
@@ -1028,7 +1170,7 @@ function extractFileArg(argv) {
   return null;
 }
 function openPathInWindow(filePath) {
-  if (!filePath) return;
+  if (!filePath || !WORKSPACE_EXT.test(filePath)) return;
   rememberKnown(filePath);
   if (mainWindow && !mainWindow.isDestroyed() &&
       !mainWindow.webContents.isLoading()) {
@@ -1040,10 +1182,10 @@ function openPathInWindow(filePath) {
   }
 }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-} else {
+let appStarted = false;
+function startApp() {
+  if (appStarted) return;
+  appStarted = true;
   app.on('second-instance', (_event, argv) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1065,4 +1207,24 @@ if (!gotSingleInstanceLock) {
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+}
+if (app.requestSingleInstanceLock()) {
+  startApp();
+} else if (process.env.DSLVIEWER_UPDATE_RELAUNCH === '1') {
+  // We are the freshly installed AppImage and the old instance may
+  // not have released the lock yet: retry briefly instead of
+  // forwarding to it and quitting.
+  let attempts = 0;
+  const retry = setInterval(() => {
+    attempts += 1;
+    if (app.requestSingleInstanceLock()) {
+      clearInterval(retry);
+      startApp();
+    } else if (attempts >= 20) {
+      clearInterval(retry);
+      app.quit();
+    }
+  }, 250);
+} else {
+  app.quit();
 }

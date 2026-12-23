@@ -8,7 +8,93 @@
  */
 
 function splitTags(tags) {
+  if (Array.isArray(tags)) {
+    return tags.flatMap(t => String(t).split(',')).map(t => t.trim()).filter(Boolean);
+  }
   return String(tags || '').split(',').map(t => t.trim()).filter(Boolean);
+}
+
+const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Structural type error at the JSON boundary: clear message with the
+ *  JSON path instead of a TypeError deep in the importer or a silently
+ *  empty workspace. */
+function typeError(path, expected, value) {
+  const got = Array.isArray(value) ? 'pole' : value === null ? 'null' : typeof value;
+  throw new Error(`Neplatný Structurizr JSON: ${path} musí být ${expected}, je ${got}`);
+}
+
+/** Array field: missing/null -> [], wrong type -> clear error, items
+ *  must be objects (when objectItems). */
+function arrayField(obj, key, path, objectItems = true) {
+  const value = obj ? obj[key] : undefined;
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) typeError(`${path}.${key}`, 'pole', value);
+  if (objectItems) {
+    value.forEach((item, i) => {
+      if (!isPlainObject(item)) typeError(`${path}.${key}[${i}]`, 'objekt', item);
+    });
+  }
+  return value;
+}
+
+function objectField(obj, key, path) {
+  const value = obj ? obj[key] : undefined;
+  if (value === undefined || value === null) return {};
+  if (!isPlainObject(value)) typeError(`${path}.${key}`, 'objekt', value);
+  return value;
+}
+
+/** Property values are strings in Structurizr JSON; coerce scalars and
+ *  JSON-encode objects (with a warning) instead of "[object Object]". */
+function normalizeProperties(props, path, warnings) {
+  if (props === undefined || props === null) return {};
+  if (!isPlainObject(props)) typeError(path, 'objekt', props);
+  const out = {};
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value === 'string') out[key] = value;
+    else if (value === null || value === undefined) out[key] = '';
+    else if (typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = String(value);
+    } else {
+      out[key] = JSON.stringify(value);
+      warnings.push({ line: 0, message:
+        `Vlastnost '${key}' (${path}) není řetězec; uložena jako JSON ${out[key]}` });
+    }
+  }
+  return out;
+}
+
+/** String field: coerce scalars with a warning, reject objects. */
+function stringField(value, path, warnings) {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    warnings.push({ line: 0, message: `${path} není řetězec; převedeno na '${value}'` });
+    return String(value);
+  }
+  typeError(path, 'řetězec', value);
+  return '';
+}
+
+/** Documentation bag: guarantee sections/decisions/images are arrays of
+ *  objects with string fields, so renderers cannot crash on it. */
+function normalizeDocumentation(doc, path, warnings) {
+  if (doc === undefined || doc === null) return null;
+  if (!isPlainObject(doc)) typeError(path, 'objekt', doc);
+  const out = { sections: [], decisions: [], images: [] };
+  for (const key of ['sections', 'decisions', 'images']) {
+    out[key] = arrayField(doc, key, path).map((item, i) => ({
+      ...item,
+      title: item.title !== undefined
+        ? stringField(item.title, `${path}.${key}[${i}].title`, warnings) : item.title,
+      content: item.content !== undefined
+        ? stringField(item.content, `${path}.${key}[${i}].content`, warnings) : item.content,
+      name: item.name !== undefined
+        ? stringField(item.name, `${path}.${key}[${i}].name`, warnings) : item.name,
+    }));
+  }
+  return out;
 }
 
 function slugId(name, fallback) {
@@ -18,28 +104,48 @@ function slugId(name, fallback) {
 }
 
 function fromStructurizrJson(json) {
+  if (!isPlainObject(json)) typeError('workspace', 'objekt', json);
+  if (!isPlainObject(json.model)) typeError('model', 'objekt', json.model);
+  if (!isPlainObject(json.views)) typeError('views', 'objekt', json.views);
+  const warnings = [];
+  if (json.name !== undefined && json.name !== null &&
+      (typeof json.name !== 'string' || !json.name.trim())) {
+    warnings.push({ line: 0, message:
+      'Workspace v JSON nemá platné jméno; použito "Untitled workspace"' });
+  }
   const workspace = {
     id: json.id,
-    name: json.name || 'Untitled workspace',
-    description: json.description || '',
-    properties: json.properties || {},
-    workspaceConfiguration: json.configuration || {},
-    documentation: json.documentation || null,
+    name: (typeof json.name === 'string' && json.name.trim())
+      ? json.name : 'Untitled workspace',
+    description: stringField(json.description, 'description', warnings),
+    properties: normalizeProperties(json.properties, 'properties', warnings),
+    workspaceConfiguration: objectField(json, 'configuration', 'workspace'),
+    documentation: normalizeDocumentation(json.documentation, 'documentation', warnings),
+    // round-trip metadata (S13): preserved verbatim on JSON export
+    thumbnail: json.thumbnail,
+    lastModifiedDate: json.lastModifiedDate,
+    lastModifiedUser: json.lastModifiedUser,
+    lastModifiedAgent: json.lastModifiedAgent,
+    // which sections the source JSON actually had, so export does not
+    // invent empty [] sections that were missing (S13)
+    _jsonModelSections: Object.keys(json.model),
+    _jsonViewSections: Object.keys(json.views),
     model: {
       elements: [],
       relationships: [],
       deploymentEnvironments: [],
       impliedRelationships: 'false',
       enterprise: '',
-      properties: (json.model && json.model.properties) || {},
+      properties: normalizeProperties(json.model.properties, 'model.properties', warnings),
     },
     views: [],
     styles: { elements: [], relationships: [] },
     themes: [],
     branding: {},
     terminology: {},
-    warnings: [],
+    warnings,
   };
+  const warn = (message) => warnings.push({ line: 0, message });
   const byNumericId = new Map(); // json id -> element
   const usedIds = new Set();
   const usedRelIds = new Set();
@@ -55,69 +161,148 @@ function fromStructurizrJson(json) {
     return id;
   };
 
+  const seenRawIds = new Map(); // raw json id -> description of first user
+  const noteRawId = (rawId, what) => {
+    if (rawId === undefined || rawId === null || String(rawId) === '') return;
+    const key = String(rawId);
+    if (seenRawIds.has(key)) {
+      warn(`Duplicitní ID '${key}' v JSON (${what}; první výskyt: ` +
+        `${seenRawIds.get(key)}); odkazy na toto ID míří na první výskyt, ` +
+        'další prvek/vztah dostal nové ID');
+    } else {
+      seenRawIds.set(key, what);
+    }
+  };
+
   const addElement = (raw, type, parentId, environment, extra = {}) => {
+    if (!isPlainObject(raw)) typeError(`model prvek (${type})`, 'objekt', raw);
+    const name = stringField(raw.name, `jméno prvku (${type})`, warnings);
+    if (!name.trim()) {
+      warn(`Prvek typu ${type} (id ${raw.id ?? '?'}) nemá jméno; použit typ jako jméno`);
+    }
+    noteRawId(raw.id, `${type} '${name || type}'`);
     const numericId = allocNumeric(raw.id);
     usedIds.add(numericId);
-    const dslId = raw.properties && raw.properties['structurizr.dsl.identifier'];
-    let id = dslId && !/^\d+$/.test(dslId) ? dslId : slugId(raw.name, type);
+    const rawProps = normalizeProperties(raw.properties,
+      `vlastnosti prvku '${name || type}'`, warnings);
+    const dslId = rawProps['structurizr.dsl.identifier'];
+    let id = dslId && !/^\d+$/.test(dslId) ? dslId : slugId(name, type);
     if (usedIds.has(id.toLowerCase()) ||
         workspace.model.elements.some(e => e.id.toLowerCase() === id.toLowerCase())) {
       let n = 2;
       const base = id;
       while (workspace.model.elements.some(
         e => e.id.toLowerCase() === id.toLowerCase())) id = `${base}_${n++}`;
+      warn(`Identifikátor prvku '${base}' je duplicitní; použito '${id}'`);
+    }
+    if (raw.tags !== undefined && typeof raw.tags !== 'string' &&
+        !Array.isArray(raw.tags)) {
+      typeError(`tags prvku '${name || type}'`, 'řetězec nebo pole', raw.tags);
     }
     const element = {
       id,
+      // whether the source JSON carried an explicit DSL identifier;
+      // export must not invent one for every element (S13)
+      dslIdentifier: dslId || null,
       numericId: Number(numericId) || numericId,
       type,
-      name: raw.name || type,
-      description: raw.description || '',
-      technology: raw.technology || raw.metadata || '',
-      metadata: raw.metadata || '',
-      location: raw.location,
+      name: name || type,
+      description: stringField(raw.description, `popis prvku '${name || type}'`, warnings),
+      // metadata is not technology: a custom element with only metadata
+      // must not gain a technology on round-trip (S13)
+      technology: stringField(raw.technology, `technology prvku '${name || type}'`, warnings),
+      metadata: stringField(raw.metadata, `metadata prvku '${name || type}'`, warnings),
+      location: raw.location !== undefined
+        ? stringField(raw.location, `location prvku '${name || type}'`, warnings)
+        : undefined,
       tags: [...new Set(['Element', type, ...splitTags(raw.tags)])],
       parentId: parentId || null,
-      group: raw.group || null,
+      group: raw.group ? stringField(raw.group, `group prvku '${name || type}'`, warnings) : null,
       environment: environment || null,
       instanceOf: extra.instanceOf || null,
-      url: raw.url || '',
-      properties: raw.properties || {},
-      perspectives: raw.perspectives || [],
-      documentation: raw.documentation || null,
+      url: stringField(raw.url, `url prvku '${name || type}'`, warnings),
+      properties: rawProps,
+      perspectives: arrayField(raw, 'perspectives', `prvek '${name || type}'`),
+      documentation: normalizeDocumentation(raw.documentation,
+        `dokumentace prvku '${name || type}'`, warnings),
       line: 0,
     };
     if (raw.instances !== undefined) element.instances = raw.instances;
-    const groups = raw.deploymentGroups ||
-      (raw.deploymentGroup ? [raw.deploymentGroup] : null);
+    let groups = null;
+    if (raw.deploymentGroups !== undefined) {
+      groups = Array.isArray(raw.deploymentGroups)
+        ? raw.deploymentGroups.map(g => String(g))
+        : splitTags(raw.deploymentGroups);
+      if (!Array.isArray(raw.deploymentGroups)) {
+        warn(`deploymentGroups prvku '${element.name}' není pole; převedeno z řetězce`);
+      }
+    } else if (raw.deploymentGroup) {
+      groups = [String(raw.deploymentGroup)];
+    }
     if (groups && groups.length) {
       element.deploymentGroups = [...groups];
       element.deploymentGroup = groups[0];
     }
     if (raw.instanceId !== undefined) element.instanceId = raw.instanceId;
-    if (raw.healthChecks) element.healthChecks = raw.healthChecks;
+    if (raw.healthChecks !== undefined) {
+      element.healthChecks = arrayField(raw, 'healthChecks', `prvek '${element.name}'`)
+        .map(hc => ({
+          ...hc,
+          name: stringField(hc.name, 'healthCheck.name', warnings),
+          url: stringField(hc.url, 'healthCheck.url', warnings),
+          interval: hc.interval === undefined ? undefined : Number(hc.interval),
+          timeout: hc.timeout === undefined ? undefined : Number(hc.timeout),
+        }));
+      for (const hc of element.healthChecks) {
+        for (const field of ['interval', 'timeout']) {
+          if (hc[field] !== undefined && !Number.isFinite(hc[field])) {
+            warn(`healthCheck '${hc.name}': ${field} není číslo; hodnota vynechána`);
+            delete hc[field];
+          }
+        }
+      }
+    }
     workspace.model.elements.push(element);
-    byNumericId.set(String(raw.id), element);
-    if (numericId !== String(raw.id)) byNumericId.set(numericId, element);
+    // first element with a given raw id wins reference resolution;
+    // a duplicate must not silently remap relationships (S10)
+    if (raw.id !== undefined && raw.id !== null &&
+        !byNumericId.has(String(raw.id))) {
+      byNumericId.set(String(raw.id), element);
+    }
+    if (!byNumericId.has(numericId)) byNumericId.set(numericId, element);
     return element;
   };
   const internalId = (jsonId) => {
     const el = byNumericId.get(String(jsonId));
     return el ? el.id : String(jsonId);
   };
+  /** Resolve a reference, warning (S11) when it points nowhere. The raw
+   *  id is kept so JSON round-trip preserves it; exporters skip/warn
+   *  instead of emitting phantom DSL. */
+  const refId = (jsonId, what) => {
+    if (jsonId === undefined || jsonId === null || jsonId === '') return null;
+    const el = byNumericId.get(String(jsonId));
+    if (!el) {
+      warn(`${what} odkazuje na neznámý prvek s ID '${jsonId}'`);
+      return String(jsonId);
+    }
+    return el.id;
+  };
 
-  const model = json.model || {};
-  for (const person of model.people || []) addElement(person, 'Person');
-  for (const system of model.softwareSystems || []) {
+  const model = json.model;
+  for (const person of arrayField(model, 'people', 'model')) addElement(person, 'Person');
+  for (const system of arrayField(model, 'softwareSystems', 'model')) {
     const sysEl = addElement(system, 'Software System');
-    for (const container of system.containers || []) {
+    for (const container of arrayField(system, 'containers', `softwareSystem '${system.name}'`)) {
       const contEl = addElement(container, 'Container', sysEl.id);
-      for (const component of container.components || []) {
+      for (const component of arrayField(container, 'components', `container '${container.name}'`)) {
         addElement(component, 'Component', contEl.id);
       }
     }
   }
-  for (const custom of model.customElements || []) addElement(custom, 'Custom Element');
+  for (const custom of arrayField(model, 'customElements', 'model')) {
+    addElement(custom, 'Custom Element');
+  }
 
   const addDeploymentNode = (raw, parentId, parentEnvironment) => {
     const environment = raw.environment || parentEnvironment || 'Default';
@@ -125,62 +310,90 @@ function fromStructurizrJson(json) {
       workspace.model.deploymentEnvironments.push(environment);
     }
     const nodeEl = addElement(raw, 'Deployment Node', parentId, environment);
-    for (const child of raw.children || []) addDeploymentNode(child, nodeEl.id, environment);
-    for (const infra of raw.infrastructureNodes || []) {
+    for (const child of arrayField(raw, 'children', `deploymentNode '${raw.name}'`)) {
+      addDeploymentNode(child, nodeEl.id, environment);
+    }
+    for (const infra of arrayField(raw, 'infrastructureNodes', `deploymentNode '${raw.name}'`)) {
       addElement(infra, 'Infrastructure Node', nodeEl.id, infra.environment || environment);
     }
-    for (const instance of raw.containerInstances || []) {
+    for (const instance of arrayField(raw, 'containerInstances', `deploymentNode '${raw.name}'`)) {
       addElement(instance, 'Container Instance', nodeEl.id,
         instance.environment || environment,
-        { instanceOf: instance.containerId ? internalId(instance.containerId) : null });
+        { instanceOf: refId(instance.containerId,
+            `Container instance '${instance.name || instance.id}'`) });
     }
-    for (const instance of raw.softwareSystemInstances || []) {
+    for (const instance of arrayField(raw, 'softwareSystemInstances', `deploymentNode '${raw.name}'`)) {
       addElement(instance, 'Software System Instance', nodeEl.id,
         instance.environment || environment,
-        { instanceOf: instance.softwareSystemId ? internalId(instance.softwareSystemId) : null });
+        { instanceOf: refId(instance.softwareSystemId,
+            `Software system instance '${instance.name || instance.id}'`) });
     }
   };
-  for (const node of model.deploymentNodes || []) addDeploymentNode(node, null);
+  for (const node of arrayField(model, 'deploymentNodes', 'model')) addDeploymentNode(node, null);
 
   // relationships are stored on their source element in the JSON format;
   // ids share the global id space with elements
   const relIdMap = new Map();
   const collectRelationships = (raw) => {
-    for (const rel of raw.relationships || []) {
+    for (const rel of arrayField(raw, 'relationships', `prvek '${raw.name || raw.id}'`)) {
+      noteRawId(rel.id, `vztah '${rel.description || ''}'`);
       const id = allocNumeric(rel.id);
       usedRelIds.add(id);
-      if (rel.id !== undefined) relIdMap.set(String(rel.id), id);
-      const identifier = rel.properties &&
-        rel.properties['structurizr.dsl.identifier'];
+      // first relationship with a raw id wins reference resolution (S10)
+      if (rel.id !== undefined && rel.id !== null &&
+          !relIdMap.has(String(rel.id))) {
+        relIdMap.set(String(rel.id), id);
+      }
+      const relProps = normalizeProperties(rel.properties,
+        `vlastnosti vztahu '${rel.description || rel.id}'`, warnings);
+      const identifier = relProps['structurizr.dsl.identifier'];
+      if (rel.tags !== undefined && typeof rel.tags !== 'string' &&
+          !Array.isArray(rel.tags)) {
+        typeError(`tags vztahu '${rel.description || rel.id}'`,
+          'řetězec nebo pole', rel.tags);
+      }
+      const sourceId = refId(rel.sourceId || raw.id,
+        `Zdroj vztahu '${rel.description || rel.id}'`);
+      const destinationId = refId(rel.destinationId,
+        `Cíl vztahu '${rel.description || rel.id}'`);
       workspace.model.relationships.push({
         id,
         identifier: identifier || undefined,
-        sourceId: internalId(rel.sourceId || raw.id),
-        destinationId: internalId(rel.destinationId),
-        description: rel.description || '',
-        technology: rel.technology || '',
+        sourceId: sourceId ?? String(rel.sourceId || raw.id),
+        destinationId: destinationId ?? String(rel.destinationId),
+        description: stringField(rel.description, 'popis vztahu', warnings),
+        technology: stringField(rel.technology, 'technology vztahu', warnings),
         interactionStyle: rel.interactionStyle,
         linkedRelationshipId: rel.linkedRelationshipId
           ? String(rel.linkedRelationshipId) : undefined,
         tags: [...new Set(['Relationship', ...splitTags(rel.tags)])],
-        url: rel.url || '',
-        properties: rel.properties || {},
-        perspectives: rel.perspectives || [],
+        url: stringField(rel.url, 'url vztahu', warnings),
+        properties: relProps,
+        perspectives: arrayField(rel, 'perspectives', `vztah '${rel.description || rel.id}'`),
         line: 0,
       });
     }
     for (const key of ['containers', 'components', 'children', 'infrastructureNodes',
       'containerInstances', 'softwareSystemInstances']) {
-      for (const child of raw[key] || []) collectRelationships(child);
+      for (const child of arrayField(raw, key, `prvek '${raw.name || raw.id}'`)) {
+        collectRelationships(child);
+      }
     }
   };
-  for (const raw of [...(model.people || []), ...(model.softwareSystems || []),
-    ...(model.customElements || []), ...(model.deploymentNodes || [])]) {
+  for (const raw of [...arrayField(model, 'people', 'model'),
+    ...arrayField(model, 'softwareSystems', 'model'),
+    ...arrayField(model, 'customElements', 'model'),
+    ...arrayField(model, 'deploymentNodes', 'model')]) {
     collectRelationships(raw);
   }
   for (const rel of workspace.model.relationships) {
-    if (rel.linkedRelationshipId && relIdMap.has(rel.linkedRelationshipId)) {
-      rel.linkedRelationshipId = relIdMap.get(rel.linkedRelationshipId);
+    if (rel.linkedRelationshipId) {
+      if (relIdMap.has(rel.linkedRelationshipId)) {
+        rel.linkedRelationshipId = relIdMap.get(rel.linkedRelationshipId);
+      } else {
+        warn(`Vztah '${rel.description || rel.id}' odkazuje přes ` +
+          `linkedRelationshipId na neznámý vztah '${rel.linkedRelationshipId}'`);
+      }
     }
   }
   // A relationship with a linkedRelationshipId is generated by upstream,
@@ -231,7 +444,7 @@ function fromStructurizrJson(json) {
     topbottom: 'tb', bottombottom: 'bt', bottomtop: 'bt',
     leftright: 'lr', rightleft: 'rl', tb: 'tb', bt: 'bt', lr: 'lr', rl: 'rl',
   };
-  const views = json.views || {};
+  const views = json.views;
   const viewTypes = [
     ['systemLandscapeViews', 'systemlandscape'],
     ['systemContextViews', 'systemcontext'],
@@ -243,30 +456,94 @@ function fromStructurizrJson(json) {
     ['customViews', 'custom'],
     ['imageViews', 'image'],
   ];
+  const seenViewKeys = new Set();
   for (const [jsonKey, type] of viewTypes) {
-    for (const raw of views[jsonKey] || []) {
+    for (const raw of arrayField(views, jsonKey, 'views')) {
+      const key = stringField(raw.key, `klíč pohledu (${jsonKey})`, warnings);
+      if (!key.trim()) {
+        warn(`Pohled typu ${type} v JSON nemá klíč; pohled je zachován, ` +
+          'ale exporty ho nemusí umět pojmenovat');
+      } else if (seenViewKeys.has(key)) {
+        warn(`Duplicitní klíč pohledu '${key}' v JSON`);
+      }
+      seenViewKeys.add(key);
+      const rawElements = arrayField(raw, 'elements', `pohled '${key}'`);
+      const rawRelationships = arrayField(raw, 'relationships', `pohled '${key}'`);
+      const rawAnimations = arrayField(raw, 'animations', `pohled '${key}'`);
+      if (raw.automaticLayout !== undefined && raw.automaticLayout !== null &&
+          !isPlainObject(raw.automaticLayout)) {
+        typeError(`pohled '${key}'.automaticLayout`, 'objekt', raw.automaticLayout);
+      }
+      if (raw.dimensions !== undefined && raw.dimensions !== null &&
+          !isPlainObject(raw.dimensions)) {
+        typeError(`pohled '${key}'.dimensions`, 'objekt', raw.dimensions);
+      }
+      // filtered view tags: upstream is an array, but a comma string
+      // appears in the wild; normalize instead of crashing DSL export
+      let filterTags = [];
+      if (raw.tags !== undefined && raw.tags !== null) {
+        if (Array.isArray(raw.tags)) filterTags = raw.tags.map(t => String(t));
+        else if (typeof raw.tags === 'string') {
+          filterTags = splitTags(raw.tags);
+          warn(`Pohled '${key}': tags je řetězec, převedeno na pole [${filterTags.join(', ')}]`);
+        } else {
+          typeError(`pohled '${key}'.tags`, 'pole nebo řetězec', raw.tags);
+        }
+      }
+      let filterMode = raw.mode ? String(raw.mode).toLowerCase() : null;
+      if (type === 'filtered' && filterMode &&
+          !['include', 'exclude'].includes(filterMode)) {
+        warn(`Filtrovaný pohled '${key}' má neznámý mode '${raw.mode}'; použito 'exclude'`);
+        filterMode = 'exclude';
+      }
       const scopeJsonId = raw.softwareSystemId || raw.containerId || raw.elementId || null;
       const view = {
-        key: raw.key,
+        key,
         type,
-        title: raw.title || '',
-        description: raw.description || '',
-        scopeId: scopeJsonId ? internalId(scopeJsonId) : null,
+        title: stringField(raw.title, `titulek pohledu '${key}'`, warnings),
+        description: stringField(raw.description, `popis pohledu '${key}'`, warnings),
+        scopeId: scopeJsonId
+          ? refId(scopeJsonId, `Scope pohledu '${key}'`) : null,
+        // which scope fields the source had (S13: no invented extras)
+        _jsonScopeFields: ['elementId', 'softwareSystemId', 'containerId']
+          .filter(f => raw[f] !== undefined && raw[f] !== null),
         environment: raw.environment || raw.deploymentEnvironment || null,
         deploymentEnvironment: raw.deploymentEnvironment,
         externalBoundariesVisible: raw.externalBoundariesVisible,
-        paperSize: raw.paperSize,
+        paperSize: raw.paperSize !== undefined
+          ? stringField(raw.paperSize, `paperSize pohledu '${key}'`, warnings)
+          : undefined,
         dimensions: raw.dimensions,
-        include: (raw.elements || []).map(e => internalId(e.id)),
+        include: rawElements.map(e => {
+          if (e.id === undefined || e.id === null) {
+            warn(`Pohled '${key}' obsahuje prvek bez ID`);
+            return String(e.id);
+          }
+          return refId(e.id, `Pohled '${key}'`) ?? String(e.id);
+        }),
         elementPositions: {},
         relationshipViews: {},
         exclude: [],
         dynamicRelationships: [],
-        animation: (raw.animations || []).map(a => ({
-          order: a.order,
-          elements: (a.elements || []).map(id => internalId(id)),
-          relationships: (a.relationships || []).map(id => relIdMap.get(String(id)) || String(id)),
-        })),
+        animation: rawAnimations.map(a => {
+          const els = a.elements === undefined ? [] :
+            (Array.isArray(a.elements) ? a.elements
+              : typeError(`pohled '${key}'.animations[].elements`, 'pole', a.elements));
+          const rels = a.relationships === undefined ? [] :
+            (Array.isArray(a.relationships) ? a.relationships
+              : typeError(`pohled '${key}'.animations[].relationships`, 'pole', a.relationships));
+          return {
+            order: a.order,
+            elements: els.map(id => refId(id, `Animace pohledu '${key}'`) ?? String(id)),
+            relationships: rels.map(id => {
+              const mapped = relIdMap.get(String(id));
+              if (!mapped) {
+                warn(`Animace pohledu '${key}' odkazuje na neznámý vztah '${id}'`);
+              }
+              return mapped || String(id);
+            }),
+          };
+        }),
         autoLayout: raw.automaticLayout ? {
           direction: RANK_DIRECTIONS[
             String(raw.automaticLayout.rankDirection || 'LeftRight').toLowerCase()] || 'lr',
@@ -279,35 +556,51 @@ function fromStructurizrJson(json) {
           implementation: raw.automaticLayout.implementation,
         } : null,
         baseViewKey: raw.baseViewKey || null,
-        filterMode: raw.mode ? String(raw.mode).toLowerCase() : null,
-        filterTags: raw.tags || [],
-        imageSource: raw.content || '',
-        content: raw.content || '',
-        contentLight: raw.contentLight,
-        contentDark: raw.contentDark,
+        filterMode,
+        filterTags,
+        imageSource: stringField(raw.content, `obsah pohledu '${key}'`, warnings),
+        content: stringField(raw.content, `obsah pohledu '${key}'`, warnings),
+        contentLight: raw.contentLight !== undefined
+          ? stringField(raw.contentLight, `contentLight pohledu '${key}'`, warnings)
+          : undefined,
+        contentDark: raw.contentDark !== undefined
+          ? stringField(raw.contentDark, `contentDark pohledu '${key}'`, warnings)
+          : undefined,
         contentType: raw.contentType,
-        properties: raw.properties || {},
+        properties: normalizeProperties(raw.properties,
+          `vlastnosti pohledu '${key}'`, warnings),
         order: raw.order,
         // exact JSON content of the view: re-export must reproduce it
         // verbatim instead of re-resolving (which adds relationships
         // between visible elements, drops elements not permitted in
         // the view type and dedupes parallel relationships)
         fromJson: true,
-        relationshipViewOrder: (raw.relationships || [])
-          .map(r => relIdMap.get(String(r.id)) || String(r.id)),
+        relationshipViewOrder: rawRelationships.map(r => {
+          const mapped = relIdMap.get(String(r.id));
+          if (!mapped && type !== 'dynamic') {
+            warn(`Pohled '${key}' odkazuje na neznámý vztah '${r.id}'`);
+          }
+          return mapped || String(r.id);
+        }),
         line: 0,
       };
-      for (const e of raw.elements || []) {
-        view.elementPositions[internalId(e.id)] = { x: e.x || 0, y: e.y || 0 };
+      for (const e of rawElements) {
+        view.elementPositions[internalId(e.id)] = {
+          x: Number.isFinite(Number(e.x)) ? Number(e.x) : 0,
+          y: Number.isFinite(Number(e.y)) ? Number(e.y) : 0,
+        };
       }
-      for (const relView of raw.relationships || []) {
+      for (const relView of rawRelationships) {
         const relId = relIdMap.get(String(relView.id)) || String(relView.id);
         view.relationshipViews[relId] = { ...relView, id: relId };
       }
       if (type === 'dynamic') {
-        view.dynamicRelationships = (raw.relationships || []).map(rel => {
+        view.dynamicRelationships = rawRelationships.map(rel => {
           const relId = relIdMap.get(String(rel.id)) || String(rel.id);
           const modelRel = workspace.model.relationships.find(r => r.id === relId);
+          if (!modelRel) {
+            warn(`Dynamický pohled '${key}' odkazuje na neznámý vztah '${rel.id}'`);
+          }
           return {
             order: rel.order !== undefined ? String(rel.order) : '',
             sourceId: modelRel
@@ -323,7 +616,10 @@ function fromStructurizrJson(json) {
             routing: rel.routing,
             jump: rel.jump,
             position: rel.position,
-            properties: rel.properties,
+            properties: rel.properties !== undefined
+              ? normalizeProperties(rel.properties,
+                  `vlastnosti kroku dynamického pohledu '${key}'`, warnings)
+              : undefined,
             fromJson: true,
           };
         });
@@ -336,8 +632,17 @@ function fromStructurizrJson(json) {
     ((a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER)) ||
     (a._jsonSeq - b._jsonSeq));
   workspace.views.forEach(v => delete v._jsonSeq);
+  // filtered views must reference an existing base view (S11)
+  for (const view of workspace.views) {
+    if (view.type === 'filtered' &&
+        !workspace.views.some(v => v.key === view.baseViewKey)) {
+      warn(`Filtrovaný pohled '${view.key}' odkazuje na neznámý ` +
+        `základní pohled '${view.baseViewKey}'`);
+    }
+  }
   // warn (instead of silently dropping on render/export) about elements
-  // whose type is not permitted in the view; they are kept for round-trip
+  // whose type is not permitted in the view; they are kept for round-trip.
+  // Unknown elements were already warned about during view import.
   {
     const permittedTypes = {
       systemlandscape: ['Person', 'Software System', 'Custom Element'],
@@ -355,32 +660,56 @@ function fromStructurizrJson(json) {
       for (const id of view.include || []) {
         const el = byId.get(id);
         if (el && !allowed.includes(el.type)) {
-          workspace.warnings.push({ line: 0, message:
-            `Pohled '${view.key}' obsahuje prvek '${el.name}' (${el.type}), ` +
+          warn(`Pohled '${view.key}' obsahuje prvek '${el.name}' (${el.type}), ` +
             `který v pohledu typu ${view.type} není povolen; ` +
-            'prvek je zachován pro JSON round-trip, ale nemusí se vykreslit' });
-        } else if (!el) {
-          workspace.warnings.push({ line: 0, message:
-            `Pohled '${view.key}' odkazuje na neznámý prvek '${id}'` });
+            'prvek je zachován pro JSON round-trip, ale nemusí se vykreslit');
         }
       }
     }
   }
-  // animation steps as plain element arrays are the DSL form; keep objects
-  // only when they carry relationships/order information worth preserving
 
-  const configuration = views.configuration || {};
-  if (configuration.styles) {
-    workspace.styles.elements = configuration.styles.elements || [];
-    workspace.styles.relationships = configuration.styles.relationships || [];
+  const configuration = objectField(views, 'configuration', 'views');
+  workspace._jsonViewConfigSections = Object.keys(configuration);
+  if (configuration.styles !== undefined && configuration.styles !== null) {
+    const styles = objectField(configuration, 'styles', 'views.configuration');
+    workspace.styles.elements =
+      arrayField(styles, 'elements', 'views.configuration.styles');
+    workspace.styles.relationships =
+      arrayField(styles, 'relationships', 'views.configuration.styles');
+    for (const style of [...workspace.styles.elements,
+      ...workspace.styles.relationships]) {
+      if (style.tag !== undefined && typeof style.tag !== 'string') {
+        style.tag = String(style.tag);
+      }
+    }
   }
-  workspace.themes = configuration.themes || [];
-  workspace.branding = configuration.branding || {};
-  workspace.terminology = configuration.terminology || {};
+  workspace.themes = arrayField(configuration, 'themes',
+    'views.configuration', false).map(t => String(t));
+  const stringMap = (value, path) => {
+    const obj = value === undefined || value === null ? {} : value;
+    if (!isPlainObject(obj)) typeError(path, 'objekt', obj);
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      out[k] = typeof v === 'string' ? v
+        : (v === null || v === undefined ? '' : String(
+            isPlainObject(v) || Array.isArray(v) ? JSON.stringify(v) : v));
+    }
+    return out;
+  };
+  workspace.branding = stringMap(configuration.branding,
+    'views.configuration.branding');
+  workspace.terminology = stringMap(configuration.terminology,
+    'views.configuration.terminology');
   workspace.defaultViewKey = configuration.defaultView || undefined;
-  workspace.viewProperties = configuration.properties || {};
-  const { styles, themes, branding, terminology, defaultView, properties, ...rest } =
-    configuration;
+  if (workspace.defaultViewKey &&
+      !workspace.views.some(v => v.key === workspace.defaultViewKey)) {
+    warn(`defaultView odkazuje na neznámý pohled '${workspace.defaultViewKey}'`);
+  }
+  workspace.lastSavedView = configuration.lastSavedView;
+  workspace.viewProperties = normalizeProperties(configuration.properties,
+    'views.configuration.properties', warnings);
+  const { styles, themes, branding, terminology, defaultView, properties,
+    lastSavedView, ...rest } = configuration;
   workspace.configuration = rest;
   // scope/visibility/users belong to the top-level workspace
   // configuration (upstream WorkspaceConfiguration), not to
@@ -388,6 +717,11 @@ function fromStructurizrJson(json) {
   // there, and mirror scope into workspace.configuration so inspection
   // (which reads it there) does not report a false finding.
   workspace.workspaceConfiguration = workspace.workspaceConfiguration || {};
+  if (workspace.workspaceConfiguration.users !== undefined &&
+      !Array.isArray(workspace.workspaceConfiguration.users)) {
+    typeError('configuration.users', 'pole',
+      workspace.workspaceConfiguration.users);
+  }
   for (const field of ['scope', 'visibility', 'users']) {
     if (workspace.workspaceConfiguration[field] === undefined &&
         workspace.configuration[field] !== undefined) {
@@ -405,7 +739,8 @@ function fromStructurizrJson(json) {
 function isStructurizrJson(text) {
   try {
     const json = JSON.parse(text);
-    return !!(json && typeof json === 'object' && json.model && json.views);
+    return !!(isPlainObject(json) && isPlainObject(json.model) &&
+      isPlainObject(json.views));
   } catch {
     return false;
   }
@@ -492,6 +827,21 @@ function normalizeStructurizrJsonExport(workspace, json) {
     const v = json.configuration.visibility.toLowerCase();
     if (v === 'private') json.configuration.visibility = 'Private';
     else if (v === 'public') json.configuration.visibility = 'Public';
+  }
+
+  // round-trip metadata preserved from JSON import (S13); an explicit
+  // value already in the export wins
+  if (workspace) {
+    for (const field of ['thumbnail', 'lastModifiedDate',
+      'lastModifiedUser', 'lastModifiedAgent']) {
+      if (json[field] === undefined && workspace[field] !== undefined) {
+        json[field] = workspace[field];
+      }
+    }
+    if (workspace.lastSavedView !== undefined &&
+        json.views.configuration.lastSavedView === undefined) {
+      json.views.configuration.lastSavedView = workspace.lastSavedView;
+    }
   }
 
   if (!workspace || !Array.isArray(workspace.views)) return json;
@@ -624,6 +974,92 @@ function normalizeStructurizrJsonExport(workspace, json) {
         });
     }
   });
+
+  // --- round-trip noise reduction (S13), only for JSON-origin data ---
+  if (workspace.model && Array.isArray(workspace.model.elements)) {
+    // drop structurizr.dsl.identifier properties that the exporter
+    // invented for elements whose source JSON had none
+    const noIdentifier = new Set(workspace.model.elements
+      .filter(e => e.dslIdentifier === null)
+      .map(e => elementJsonId.get(e.id)).filter(Boolean));
+    const stripIdentifier = (el) => {
+      if (!el || typeof el !== 'object') return;
+      if (el.properties && noIdentifier.has(String(el.id))) {
+        delete el.properties['structurizr.dsl.identifier'];
+        if (!Object.keys(el.properties).length) delete el.properties;
+      }
+      for (const key of ['containers', 'components', 'children',
+        'infrastructureNodes', 'containerInstances',
+        'softwareSystemInstances']) {
+        for (const child of el[key] || []) stripIdentifier(child);
+      }
+    };
+    for (const key of ['people', 'softwareSystems', 'customElements',
+      'deploymentNodes']) {
+      for (const el of model[key] || []) stripIdentifier(el);
+    }
+  }
+  // scope fields: keep only the ones the source view had (a dynamic
+  // view must not gain softwareSystemId next to elementId)
+  {
+    const queues = new Map();
+    for (const section of Object.values(VIEW_SECTIONS)) {
+      const queue = new Map();
+      for (const view of json.views[section] || []) {
+        if (!queue.has(view.key)) queue.set(view.key, []);
+        queue.get(view.key).push(view);
+      }
+      queues.set(section, queue);
+    }
+    for (const view of workspace.views) {
+      const section = VIEW_SECTIONS[view.type];
+      const queue = section && queues.get(section).get(view.key);
+      const jsonView = queue && queue.shift();
+      if (!jsonView || !Array.isArray(view._jsonScopeFields)) continue;
+      for (const field of ['elementId', 'softwareSystemId', 'containerId']) {
+        if (!view._jsonScopeFields.includes(field)) delete jsonView[field];
+      }
+    }
+  }
+  // empty sections that were missing in the source stay missing
+  if (Array.isArray(workspace._jsonModelSections)) {
+    for (const key of ['people', 'softwareSystems', 'customElements',
+      'deploymentNodes']) {
+      if (!workspace._jsonModelSections.includes(key) &&
+          Array.isArray(model[key]) && !model[key].length) {
+        delete model[key];
+      }
+    }
+  }
+  if (Array.isArray(workspace._jsonViewSections)) {
+    for (const section of Object.values(VIEW_SECTIONS)) {
+      if (!workspace._jsonViewSections.includes(section) &&
+          Array.isArray(json.views[section]) && !json.views[section].length) {
+        delete json.views[section];
+      }
+    }
+  }
+  if (Array.isArray(workspace._jsonViewConfigSections)) {
+    const cfg = json.views.configuration;
+    const empty = (v) => (Array.isArray(v) && !v.length) ||
+      (isPlainObject(v) && !Object.keys(v).length);
+    for (const key of ['themes', 'branding', 'terminology']) {
+      if (!workspace._jsonViewConfigSections.includes(key) && empty(cfg[key])) {
+        delete cfg[key];
+      }
+    }
+    if (!workspace._jsonViewConfigSections.includes('styles') &&
+        isPlainObject(cfg.styles) &&
+        !(cfg.styles.elements || []).length &&
+        !(cfg.styles.relationships || []).length) {
+      delete cfg.styles;
+    }
+    if (Array.isArray(workspace._jsonViewSections) &&
+        !workspace._jsonViewSections.includes('configuration') &&
+        !Object.keys(cfg).length) {
+      delete json.views.configuration;
+    }
+  }
   return json;
 }
 

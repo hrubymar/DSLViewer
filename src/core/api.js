@@ -36,6 +36,7 @@ const clone = value => (value === undefined ? undefined : JSON.parse(JSON.string
 function indexModel(workspace) {
   const elementsById = new Map(); // id -> {canonical, name, type, description}
   const relationshipsById = new Map(); // id -> relationship
+  const warnings = [];
   const rawById = new Map();
   const parentById = new Map();
   const typeById = new Map();
@@ -43,11 +44,23 @@ function indexModel(workspace) {
   const register = (element, type, parentId) => {
     if (!element || typeof element !== 'object' || element.id === undefined) return;
     const id = String(element.id);
+    if (rawById.has(id)) {
+      warnings.push(`Duplicitní ID prvku '${id}' při slučování layoutu; ` +
+        'použit první výskyt');
+      return;
+    }
     rawById.set(id, element);
     typeById.set(id, type);
     parentById.set(id, parentId || null);
     for (const rel of element.relationships || []) {
-      if (rel && rel.id !== undefined) relationshipsById.set(String(rel.id), rel);
+      if (rel && rel.id !== undefined) {
+        if (relationshipsById.has(String(rel.id))) {
+          warnings.push(`Duplicitní ID vztahu '${rel.id}' při slučování ` +
+            'layoutu; použit první výskyt');
+        } else {
+          relationshipsById.set(String(rel.id), rel);
+        }
+      }
     }
   };
   const model = (workspace && workspace.model) || {};
@@ -167,7 +180,7 @@ function indexModel(workspace) {
     if (!src || !dst) return null;
     return `${src.canonical} -> ${dst.canonical} (${rel.description || ''})`;
   };
-  return { elementsById, relationshipsById, relSignature };
+  return { elementsById, relationshipsById, relSignature, warnings };
 }
 
 const MODEL_VIEW_SECTIONS = [
@@ -191,11 +204,14 @@ const MODEL_VIEW_SECTIONS = [
  * Returns merge statistics.
  */
 function mergeLayoutInformation(target, source) {
-  const stats = { elements: 0, relationships: 0, views: 0, animations: 0 };
-  if (!target || !source || typeof target !== 'object' || typeof source !== 'object') return stats;
+  const stats = { elements: 0, relationships: 0, views: 0, animations: 0,
+    warnings: [] };
+  if (!target || !source || typeof target !== 'object' || typeof source !== 'object' ||
+      Array.isArray(target) || Array.isArray(source)) return stats;
 
   const sourceIndex = indexModel(source);
   const targetIndex = indexModel(target);
+  stats.warnings.push(...sourceIndex.warnings, ...targetIndex.warnings);
   const uniqueMap = (keyOf) => {
     const map = new Map();
     for (const [id, info] of targetIndex.elementsById) {
@@ -205,8 +221,27 @@ function mergeLayoutInformation(target, source) {
     }
     return map;
   };
+  // a canonical name shared by two elements is ambiguous: it must not
+  // silently match the first one
+  const ambiguousCanonical = new Set();
+  const countCanonical = (index) => {
+    const counts = new Map();
+    for (const info of index.elementsById.values()) {
+      counts.set(info.canonical, (counts.get(info.canonical) || 0) + 1);
+    }
+    for (const [canonical, n] of counts) {
+      if (n > 1) ambiguousCanonical.add(canonical);
+    }
+  };
+  countCanonical(sourceIndex);
+  countCanonical(targetIndex);
+  for (const canonical of ambiguousCanonical) {
+    stats.warnings.push(`Kanonické jméno '${canonical}' není při ` +
+      'slučování layoutu jednoznačné; shoda podle něj se nepoužije');
+  }
   const targetByCanonical = new Map();
   for (const [id, info] of targetIndex.elementsById) {
+    if (ambiguousCanonical.has(info.canonical)) continue;
     if (!targetByCanonical.has(info.canonical)) targetByCanonical.set(info.canonical, id);
   }
   const targetByTypeName = uniqueMap(info => `${info.type}|${info.name}`);
@@ -224,7 +259,9 @@ function mergeLayoutInformation(target, source) {
   const targetRelBySignature = new Map();
   for (const [id, rel] of targetIndex.relationshipsById) {
     const sig = targetIndex.relSignature(rel);
-    if (sig && !targetRelBySignature.has(sig)) targetRelBySignature.set(sig, id);
+    if (!sig) continue;
+    // duplicate signature = ambiguous, do not match the first silently
+    targetRelBySignature.set(sig, targetRelBySignature.has(sig) ? null : id);
   }
   const relationshipIdMap = new Map();
   for (const [id, rel] of sourceIndex.relationshipsById) {
@@ -239,8 +276,13 @@ function mergeLayoutInformation(target, source) {
   for (const section of MODEL_VIEW_SECTIONS) {
     const sourceViews = new Map();
     for (const view of (source.views && source.views[section]) || []) {
-      if (view && view.key !== undefined && !sourceViews.has(view.key)) {
-        sourceViews.set(view.key, view);
+      if (view && view.key !== undefined) {
+        if (sourceViews.has(view.key)) {
+          stats.warnings.push(`Duplicitní klíč pohledu '${view.key}' ` +
+            `(${section}) ve zdrojovém workspace; použit první výskyt`);
+        } else {
+          sourceViews.set(view.key, view);
+        }
       }
     }
     for (const view of (target.views && target.views[section]) || []) {
@@ -284,6 +326,26 @@ function mergeLayoutInformation(target, source) {
         }
         if (copied) stats.relationships++;
       }
+      // animations: only refresh steps the target view already has
+      // (never resurrect deleted ones), remapping ids to the target
+      if (Array.isArray(view.animations) && view.animations.length &&
+          Array.isArray(sourceView.animations) && sourceView.animations.length) {
+        const merged = [];
+        for (const step of sourceView.animations) {
+          if (!step || typeof step !== 'object') continue;
+          const elements = (step.elements || [])
+            .map(id => mapElementId(id)).filter(Boolean);
+          const relationships = (step.relationships || [])
+            .map(id => mapRelationshipId(id)).filter(Boolean);
+          if (elements.length || relationships.length) {
+            merged.push({ ...clone(step), elements, relationships });
+          }
+        }
+        if (merged.length) {
+          view.animations = merged;
+          stats.animations += merged.length;
+        }
+      }
     }
   }
 
@@ -296,25 +358,69 @@ function mergeLayoutInformation(target, source) {
   return stats;
 }
 
+const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function parseWorkspaceId(value) {
+  // strict: '1e3', '0x10', '1.0', ' 1' and unsafe integers must not
+  // silently become a different workspace
+  if (typeof value === 'number') {
+    if (Number.isSafeInteger(value) && value > 0) return value;
+  } else if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
+    const id = Number(value);
+    if (Number.isSafeInteger(id) && id > 0) return id;
+  }
+  throw new Error('Chybí platné workspaceId (kladné celé číslo)');
+}
+
+function parseApiUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    throw new Error(`Neplatná URL API: ${value}`);
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error(`URL API musí být http/https: ${value}`);
+  }
+  if (url.username || url.password) {
+    throw new Error('URL API nesmí obsahovat přihlašovací údaje');
+  }
+  if (url.search || url.hash) {
+    throw new Error('URL API nesmí obsahovat query ani fragment ' +
+      `(${url.search}${url.hash}); zadejte jen základní URL`);
+  }
+  return (url.origin + url.pathname).replace(/\/+$/, '');
+}
+
+function parseBranch(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const branch = String(value);
+  const segments = branch.split('/');
+  if (branch.includes('\\') || /[\u0000-\u001F\u007F]/.test(branch) ||
+      segments.some(seg => seg === '' || seg === '.' || seg === '..')) {
+    throw new Error(`Neplatná branch '${branch}': segmenty nesmí být ` +
+      'prázdné, "." ani ".."');
+  }
+  return branch;
+}
+
 class WorkspaceApi {
   constructor({ url = 'https://api.structurizr.com', workspaceId, apiKey,
     apiSecret, // accepted for backward compatibility, ignored (upstream has no secret)
     branch = null, user = null, agent = DEFAULT_AGENT,
-    mergeFromRemote = true, fetchImpl = fetch } = {}) {
+    mergeFromRemote = true, fetchImpl = fetch, timeoutMs = 30000 } = {}) {
     void apiSecret;
-    const id = Number(workspaceId);
-    if (!Number.isInteger(id) || id <= 0) {
-      throw new Error('Chybí platné workspaceId (kladné celé číslo)');
-    }
     if (!url) throw new Error('Chybí URL API');
-    this.url = String(url).replace(/\/+$/, '');
-    this.workspaceId = id;
+    this.url = parseApiUrl(url);
+    this.workspaceId = parseWorkspaceId(workspaceId);
     this.apiKey = apiKey || null;
-    this.branch = branch ? String(branch) : null;
+    this.branch = parseBranch(branch);
     this.user = user || defaultUser();
     this.agent = agent || DEFAULT_AGENT;
     this.mergeFromRemote = mergeFromRemote !== false;
     this.fetchImpl = fetchImpl;
+    this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs : 30000;
   }
 
   workspacePath() {
@@ -328,34 +434,117 @@ class WorkspaceApi {
     const headers = { 'User-Agent': this.agent };
     if (this.apiKey) headers['X-Authorization'] = this.apiKey;
     if (body !== null && body !== undefined) headers['Content-Type'] = contentType;
-    const res = await this.fetchImpl(this.url + path, {
-      method, headers, body: body === null || body === undefined ? undefined : body,
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      let message = text.slice(0, 200);
-      try { message = JSON.parse(text).message || message; } catch { /* keep raw text */ }
-      throw new Error(`API ${method} ${path}: HTTP ${res.status} ${message}`);
+    const origin = new URL(this.url).origin;
+    let url = this.url + path;
+    let currentMethod = method;
+    let currentBody = body === null || body === undefined ? undefined : body;
+    // Redirects are followed manually, same-origin only: the API key
+    // in X-Authorization must never leak to another origin (fetch's
+    // automatic redirect handling would forward custom headers).
+    for (let hop = 0; hop <= 5; hop++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      let res;
+      try {
+        res = await this.fetchImpl(url, {
+          method: currentMethod, headers, body: currentBody,
+          redirect: 'manual', signal: controller.signal,
+        });
+      } catch (e) {
+        if (e && (e.name === 'AbortError' || controller.signal.aborted)) {
+          throw new Error(`API ${method} ${path}: vypršel časový limit ` +
+            `${this.timeoutMs} ms`);
+        }
+        throw e;
+      } finally {
+        clearTimeout(timer);
+      }
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const location = res.headers && typeof res.headers.get === 'function'
+          ? res.headers.get('location') : null;
+        if (!location) {
+          throw new Error(`API ${method} ${path}: HTTP ${res.status} ` +
+            'redirect bez Location hlavičky');
+        }
+        const target = new URL(location, url);
+        if (target.origin !== origin) {
+          throw new Error(`API ${method} ${path}: redirect na jiný origin ` +
+            `(${target.origin}) odmítnut, API klíč se neposílá mimo ${origin}`);
+        }
+        if (hop === 5) {
+          throw new Error(`API ${method} ${path}: příliš mnoho redirectů`);
+        }
+        url = target.toString();
+        if (res.status === 303 ||
+            ((res.status === 301 || res.status === 302) &&
+             currentMethod !== 'GET' && currentMethod !== 'HEAD')) {
+          currentMethod = 'GET';
+          currentBody = undefined;
+        }
+        continue;
+      }
+      const text = await res.text();
+      if (!res.ok) {
+        let message = text.slice(0, 200);
+        try { message = JSON.parse(text).message || message; } catch { /* keep raw text */ }
+        if (this.apiKey) message = String(message).split(this.apiKey).join('***');
+        throw new Error(`API ${method} ${path}: HTTP ${res.status} ${message}`);
+      }
+      if (!text) return null;
+      let parsed;
+      try { parsed = JSON.parse(text); } catch { return text; }
+      if (parsed && typeof parsed === 'object' && parsed.success === false) {
+        throw new Error(`API ${method} ${path}: ${parsed.message || 'success=false'}`);
+      }
+      return parsed;
     }
-    if (!text) return null;
-    let parsed;
-    try { parsed = JSON.parse(text); } catch { return text; }
-    if (parsed && typeof parsed === 'object' && parsed.success === false) {
-      throw new Error(`API ${method} ${path}: ${parsed.message || 'success=false'}`);
-    }
-    return parsed;
+    throw new Error(`API ${method} ${path}: příliš mnoho redirectů`);
   }
 
-  getWorkspace() { return this.request('GET', this.workspacePath()); }
+  async getWorkspace() {
+    const result = await this.request('GET', this.workspacePath());
+    // HTTP 200 with an HTML error/login page (or any non-object JSON)
+    // is not a workspace
+    if (!isPlainObject(result)) {
+      throw new Error('API GET workspace: odpověď není Structurizr ' +
+        'workspace JSON (server vrátil ' +
+        `${typeof result === 'string' ? 'text/HTML' : typeof result}); ` +
+        'zkontrolujte URL a API klíč');
+    }
+    for (const field of ['model', 'views']) {
+      if (result[field] !== undefined && !isPlainObject(result[field])) {
+        throw new Error(`API GET workspace: pole ${field} není objekt; ` +
+          'odpověď není platný Structurizr workspace');
+      }
+    }
+    return result;
+  }
 
   async putWorkspace(json, { mergeFromRemote } = {}) {
-    const workspace = typeof json === 'string' ? JSON.parse(json) : clone(json);
-    if (!workspace || typeof workspace !== 'object') {
-      throw new Error('putWorkspace: workspace musí být objekt nebo JSON řetězec');
+    let workspace;
+    if (typeof json === 'string') {
+      try {
+        workspace = JSON.parse(json);
+      } catch (e) {
+        throw new Error(`putWorkspace: neplatný JSON: ${e.message}`);
+      }
+    } else {
+      workspace = clone(json);
+    }
+    if (!isPlainObject(workspace) || !isPlainObject(workspace.model) ||
+        !isPlainObject(workspace.views)) {
+      throw new Error('putWorkspace: workspace musí být objekt ' +
+        's objekty model a views (Structurizr JSON)');
     }
     if (mergeFromRemote !== undefined ? mergeFromRemote : this.mergeFromRemote) {
       const remote = await this.getWorkspace();
-      if (remote && typeof remote === 'object') mergeLayoutInformation(workspace, remote);
+      if (!isPlainObject(remote.model) || !isPlainObject(remote.views)) {
+        // merging against a non-workspace response would silently skip
+        // the merge and overwrite the remote workspace
+        throw new Error('putWorkspace: vzdálený workspace nemá model/views; ' +
+          'push zrušen, aby se vzdálená data nepřepsala');
+      }
+      mergeLayoutInformation(workspace, remote);
     }
     normalizeStructurizrJsonExport(null, workspace);
     workspace.id = this.workspaceId;

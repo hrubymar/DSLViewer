@@ -37,6 +37,10 @@ function stripComments(text) {
         i++;
       }
       i++;
+    } else if ((ch === 'h' || ch === 'H') &&
+               /^https?:\/\//i.test(text.slice(i, i + 8))) {
+      // a URL is one token: a #fragment inside it is not a comment
+      while (i < text.length && !/[\s"{}]/.test(text[i])) i++;
     } else if (ch === '/' && text[i + 1] === '/') {
       while (i < text.length && text[i] !== '\n') out[i++] = ' ';
     } else if (ch === '/' && text[i + 1] === '*') {
@@ -47,7 +51,16 @@ function stripComments(text) {
       }
       if (i < text.length) { out[i] = ' '; out[i + 1] = ' '; i += 2; }
     } else if (ch === '#') {
-      while (i < text.length && text[i] !== '\n') out[i++] = ' ';
+      // # starts a comment only at a token boundary; inside a bare
+      // token (url#fragment, a#b) or as a style colour it does not
+      const prev = i > 0 ? text[i - 1] : '\n';
+      const colour = /^#[0-9a-fA-F]{3,8}\b/.test(text.slice(i, i + 10)) &&
+        /(background|color|colour|stroke)\s*$/i.test(text.slice(Math.max(0, i - 24), i));
+      if (!colour && /[\s;{}]/.test(prev)) {
+        while (i < text.length && text[i] !== '\n') out[i++] = ' ';
+      } else {
+        i++;
+      }
     } else {
       i++;
     }
@@ -84,7 +97,20 @@ function stringSpans(text) {
 function scanDslSource(source) {
   const text = stripComments(String(source || ''));
   const spans = stringSpans(text);
-  const inString = (index) => spans.some(([a, b]) => index > a && index < b);
+  // binary search: a linear spans.some() per event is quadratic on
+  // files with tens of thousands of string literals
+  const inString = (index) => {
+    let lo = 0;
+    let hi = spans.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const [a, b] = spans[mid];
+      if (index <= a) hi = mid - 1;
+      else if (index >= b) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  };
   const elements = [];
   const byQualified = new Map();
   const views = [];
@@ -100,7 +126,8 @@ function scanDslSource(source) {
   const stack = [];
   let pendingId = null; // definition waiting for its opening brace
   let vi = 0;
-  const inBlock = (kind) => stack.includes(kind);
+  const blockCounts = { views: 0, skip: 0 };
+  const inBlock = (kind) => blockCounts[kind] > 0;
   const parentQualified = () => {
     for (let i = stack.length - 1; i >= 0; i--) {
       if (stack[i] && stack[i] !== 'views' && stack[i] !== 'skip') return stack[i];
@@ -141,13 +168,38 @@ function scanDslSource(source) {
     }
     for (const m of line.matchAll(defRe)) {
       if (inString(lineOffset + m.index)) continue;
-      events.push({ index: m.index, kind: 'def', id: m[1], type: m[2], name: m[3] || m[4] || m[1] });
+      let name = m[3] || m[4] || m[1];
+      // a = person """Alice ...""" : the name is the text block's
+      // first non-empty line, not the empty string defRe captured
+      const rest = line.slice(m.index);
+      if (/=\s*[A-Za-z]+\s*"""/.test(rest)) {
+        const blockStart = text.indexOf('"""', lineOffset + m.index);
+        if (blockStart !== -1) {
+          const blockEnd = text.indexOf('"""', blockStart + 3);
+          const raw = text.slice(blockStart + 3,
+            blockEnd === -1 ? text.length : blockEnd);
+          const firstLine = raw.split('\n').map(x => x.trim()).find(Boolean);
+          if (firstLine) name = firstLine;
+        }
+      }
+      events.push({ index: m.index, kind: 'def', id: m[1], type: m[2], name });
     }
     for (const m of line.matchAll(anonRe)) {
       // `id = type "Name"` is a named definition, not an anonymous one
       if (/=\s*$/.test(line.slice(0, m.index + m[1].length))) continue;
       if (inString(lineOffset + m.index + m[1].length)) continue;
-      events.push({ index: m.index + m[1].length, kind: 'anon', type: m[2], name: m[3] });
+      let name = m[3];
+      if (line.slice(m.index + m[1].length).includes('"""')) {
+        const blockStart = text.indexOf('"""', lineOffset + m.index);
+        if (blockStart !== -1) {
+          const blockEnd = text.indexOf('"""', blockStart + 3);
+          const raw = text.slice(blockStart + 3,
+            blockEnd === -1 ? text.length : blockEnd);
+          const firstLine = raw.split('\n').map(x => x.trim()).find(Boolean);
+          if (firstLine) name = firstLine;
+        }
+      }
+      events.push({ index: m.index + m[1].length, kind: 'anon', type: m[2], name });
     }
     for (const m of line.matchAll(viewRe)) {
       if (inString(lineOffset + m.index)) continue;
@@ -187,11 +239,14 @@ function scanDslSource(source) {
           pendingId = null;
         }
       } else if (ev.kind === '{') {
-        stack.push(pendingBlock || pendingId || null);
+        const entry = pendingBlock || pendingId || null;
+        stack.push(entry);
+        if (entry === 'views' || entry === 'skip') blockCounts[entry]++;
         pendingBlock = null;
         pendingId = null;
       } else if (ev.kind === '}') {
-        stack.pop();
+        const entry = stack.pop();
+        if (entry === 'views' || entry === 'skip') blockCounts[entry]--;
         pendingId = null;
       }
     }
@@ -201,15 +256,15 @@ function scanDslSource(source) {
   // Relationships: resolve short endpoints to qualified ids when the
   // short id is defined exactly once; otherwise keep as written.
   const shortCounts = new Map();
+  const byShort = new Map();
   for (const e of elements) {
     const short = e.id.split('.').pop();
     shortCounts.set(short, (shortCounts.get(short) || 0) + 1);
+    if (!byShort.has(short)) byShort.set(short, e);
   }
   const resolveEndpoint = (endpoint) => {
     if (byQualified.has(endpoint)) return endpoint;
-    if (shortCounts.get(endpoint) === 1) {
-      return elements.find(e => e.id.split('.').pop() === endpoint).id;
-    }
+    if (shortCounts.get(endpoint) === 1) return byShort.get(endpoint).id;
     return endpoint;
   };
   const relationships = [];

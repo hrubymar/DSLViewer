@@ -3,27 +3,65 @@ const { messagesFor } = require('./messages');
 /** View resolution, expression evaluation, inspection and Structurizr JSON export. */
 
 const indexCache = new WeakMap();
-function indexElements(workspace) {
+const childrenCache = new WeakMap();
+
+function snapshotElements(workspace) {
+  return workspace.model.elements.map(e => [e, e.id, e.parentId || null]);
+}
+function snapshotValid(snapshot, workspace) {
+  const elements = workspace.model.elements;
+  if (!snapshot || snapshot.length !== elements.length) return false;
+  for (let i = 0; i < elements.length; i++) {
+    const snap = snapshot[i];
+    if (snap[0] !== elements[i] || snap[1] !== elements[i].id ||
+        snap[2] !== (elements[i].parentId || null)) return false;
+  }
+  return true;
+}
+/** Cached element index; validated against id/parentId of every element so
+ *  in-place replacement/mutation with an unchanged element count (which a
+ *  count-only check missed) invalidates it. Hot paths fetch this once and
+ *  reuse the maps instead of calling indexElements() per element. */
+function getIndex(workspace) {
   let index = indexCache.get(workspace);
-  if (!index || index.size !== workspace.model.elements.length) {
-    index = new Map(workspace.model.elements.map(e => [e.id, e]));
+  if (!index || !snapshotValid(index.snapshot, workspace)) {
+    const byId = new Map();
+    const byLower = new Map();
+    const bySuffix = new Map();
+    for (const e of workspace.model.elements) {
+      byId.set(e.id, e);
+      const lower = String(e.id).toLowerCase();
+      if (!byLower.has(lower)) byLower.set(lower, e);
+      const dot = lower.lastIndexOf('.');
+      if (dot !== -1) {
+        const suffix = lower.slice(dot + 1);
+        if (!bySuffix.has(suffix)) bySuffix.set(suffix, []);
+        bySuffix.get(suffix).push(e);
+      }
+    }
+    index = { byId, byLower, bySuffix, snapshot: snapshotElements(workspace) };
     indexCache.set(workspace, index);
   }
   return index;
 }
-const childrenCache = new WeakMap();
-function childrenOf(workspace, id) {
-  let byParent = childrenCache.get(workspace);
-  if (!byParent || byParent.__count !== workspace.model.elements.length) {
-    byParent = new Map();
+function indexElements(workspace) {
+  return getIndex(workspace).byId;
+}
+function getChildren(workspace) {
+  let cached = childrenCache.get(workspace);
+  if (!cached || !snapshotValid(cached.snapshot, workspace)) {
+    const byParent = new Map();
     for (const e of workspace.model.elements) {
       if (!byParent.has(e.parentId)) byParent.set(e.parentId, []);
       byParent.get(e.parentId).push(e);
     }
-    byParent.__count = workspace.model.elements.length;
-    childrenCache.set(workspace, byParent);
+    cached = { byParent, snapshot: snapshotElements(workspace) };
+    childrenCache.set(workspace, cached);
   }
-  return byParent.get(id) || [];
+  return cached.byParent;
+}
+function childrenOf(workspace, id) {
+  return getChildren(workspace).get(id) || [];
 }
 function ancestorsOf(byId, element) {
   const out = [];
@@ -39,50 +77,101 @@ function ancestorsOf(byId, element) {
 
 /** Resolve an identifier to an element (case-insensitive; in hierarchical
  *  mode a bare identifier does not bind to a nested element). */
-function resolveElementId(workspace, ref) {
+function resolveWithIndex(workspace, index, ref) {
   if (!ref) return null;
-  const byId = indexElements(workspace);
-  if (byId.has(ref)) return byId.get(ref);
+  if (index.byId.has(ref)) return index.byId.get(ref);
   const lower = String(ref).toLowerCase();
-  for (const e of workspace.model.elements) if (e.id.toLowerCase() === lower) return e;
+  if (index.byLower.has(lower)) return index.byLower.get(lower);
   if (workspace.identifierScope === 'hierarchical' && !String(ref).includes('.')) return null;
-  const matches = workspace.model.elements.filter(e => e.id.toLowerCase().endsWith('.' + lower));
+  if (lower.includes('.')) {
+    const matches = workspace.model.elements.filter(e =>
+      String(e.id).toLowerCase().endsWith('.' + lower));
+    return matches.length === 1 ? matches[0] : null;
+  }
+  const matches = index.bySuffix.get(lower) || [];
   return matches.length === 1 ? matches[0] : null;
 }
-
-function groupMembers(workspace, ref) {
-  const elements = workspace.model.elements;
-  const groupEl = elements.find(e => e.type === 'Group' &&
-    (e.id.toLowerCase() === String(ref).toLowerCase() ||
-     e.name.toLowerCase() === String(ref).toLowerCase()));
-  const name = groupEl ? groupEl.name : ref;
-  const sep = (workspace.model.properties || {})['structurizr.groupSeparator'] || '/';
-  const members = elements.filter(e => e.type !== 'Group' && e.group &&
-    (e.group === name || e.group.startsWith(name + sep) || e.group.startsWith(name + '/')));
-  return members.length || groupEl ? members : null;
+function resolveElementId(workspace, ref) {
+  if (!ref) return null;
+  return resolveWithIndex(workspace, getIndex(workspace), ref);
 }
 
-function hasAllTags(workspace, item, tags) {
-  const byId = indexElements(workspace);
+function groupSeparatorOf(workspace) {
+  const props = (workspace.model && workspace.model.properties) || {};
+  const wsProps = workspace.properties || {};
+  const viewProps = workspace.viewProperties || {};
+  return props['structurizr.groupSeparator'] ||
+    wsProps['structurizr.groupSeparator'] ||
+    viewProps['structurizr.groupSeparator'] || '/';
+}
+function buildGroupIndex(workspace) {
+  const elements = workspace.model.elements;
+  const sep = groupSeparatorOf(workspace);
+  const groupByRef = new Map();
+  for (const e of elements) {
+    if (e.type !== 'Group') continue;
+    groupByRef.set(String(e.id).toLowerCase(), e);
+    groupByRef.set(String(e.name).toLowerCase(), e);
+  }
+  const membersByName = new Map();
+  const nonGroups = elements.filter(e => e.type !== 'Group' && e.group);
+  return {
+    lookup(ref) {
+      const groupEl = groupByRef.get(String(ref).toLowerCase());
+      const name = groupEl ? groupEl.name : ref;
+      if (!membersByName.has(name)) {
+        // subgroup prefix uses the configured separator only: with '::' a
+        // group literally named 'A/B' is not a subgroup of 'A'
+        membersByName.set(name, nonGroups.filter(e =>
+          e.group === name || e.group.startsWith(name + sep)));
+      }
+      const members = membersByName.get(name);
+      return members.length || groupEl ? members : null;
+    },
+  };
+}
+function groupMembers(workspace, ref) {
+  return buildGroupIndex(workspace).lookup(ref);
+}
+
+function relIndexOf(workspace) {
+  const byId = new Map();
+  for (const r of workspace.model.relationships) if (!byId.has(r.id)) byId.set(r.id, r);
+  return byId;
+}
+function hasAllTags(workspace, item, tags, ctx) {
+  const byId = (ctx && ctx.byId) || indexElements(workspace);
+  const relById = (ctx && ctx.relById) || null;
   return tags.every(tag => {
     if ((item.tags || []).includes(tag)) return true;
-    if (item.instanceOf && byId.get(item.instanceOf)?.tags.includes(tag)) return true;
+    const target = item.instanceOf ? byId.get(item.instanceOf) : null;
+    if (target && (target.tags || []).includes(tag)) return true;
     if (item.linkedRelationshipId) {
-      const linked = workspace.model.relationships.find(r => r.id === item.linkedRelationshipId);
-      if (linked && linked.tags.includes(tag)) return true;
+      const linked = relById
+        ? relById.get(item.linkedRelationshipId)
+        : workspace.model.relationships.find(r => r.id === item.linkedRelationshipId);
+      if (linked && (linked.tags || []).includes(tag)) return true;
     }
     return false;
   });
 }
-function hasProperty(workspace, item, name, value) {
-  if (item.properties && String(item.properties[name]) === value) return true;
-  const byId = indexElements(workspace);
-  if (item.instanceOf && byId.get(item.instanceOf)?.properties?.[name] !== undefined) {
-    return String(byId.get(item.instanceOf).properties[name]) === value;
-  }
+function hasProperty(workspace, item, name, value, ctx) {
+  const own = item.properties;
+  if (own && Object.prototype.hasOwnProperty.call(own, name) &&
+      String(own[name]) === value) return true;
+  const byId = (ctx && ctx.byId) || indexElements(workspace);
+  const target = item.instanceOf ? byId.get(item.instanceOf) : null;
+  if (target && target.properties &&
+      Object.prototype.hasOwnProperty.call(target.properties, name) &&
+      String(target.properties[name]) === value) return true;
   if (item.linkedRelationshipId) {
-    const linked = workspace.model.relationships.find(r => r.id === item.linkedRelationshipId);
-    if (linked) return String((linked.properties || {})[name]) === value;
+    const relById = (ctx && ctx.relById) || null;
+    const linked = relById
+      ? relById.get(item.linkedRelationshipId)
+      : workspace.model.relationships.find(r => r.id === item.linkedRelationshipId);
+    if (linked && linked.properties &&
+        Object.prototype.hasOwnProperty.call(linked.properties, name) &&
+        String(linked.properties[name]) === value) return true;
   }
   return false;
 }
@@ -102,7 +191,11 @@ const TYPE_EXPRESSIONS = {
 function evaluateExpression(workspace, expr, options = {}) {
   const elements = workspace.model.elements;
   const rels = workspace.model.relationships;
-  const resolveId = options.resolveId || ((ref) => resolveElementId(workspace, ref));
+  const index = getIndex(workspace);
+  const ctx = { byId: index.byId, relById: relIndexOf(workspace) };
+  const groups = buildGroupIndex(workspace);
+  const resolveId = options.resolveId ||
+    ((ref) => resolveWithIndex(workspace, index, ref));
   const result = () => ({ elements: new Set(), relationships: new Set() });
   const union = (a, b) => {
     b.elements.forEach(x => a.elements.add(x));
@@ -116,37 +209,72 @@ function evaluateExpression(workspace, expr, options = {}) {
 
   function elementsForIdentifier(ref) {
     const el = resolveId(ref);
-    if (el && el.type === 'Group') return groupMembers(workspace, el.name) || [];
+    if (el && el.type === 'Group') return groups.lookup(el.name) || [];
     if (el) return [el];
-    return groupMembers(workspace, ref) || [];
+    return groups.lookup(ref) || [];
+  }
+  const relsByRef = new Map();
+  const relsByLinked = new Map();
+  for (const r of rels) {
+    for (const key of [r.id, r.identifier]) {
+      if (key === undefined || key === null) continue;
+      if (!relsByRef.has(key)) relsByRef.set(key, []);
+      relsByRef.get(key).push(r);
+    }
+    if (r.linkedRelationshipId) {
+      if (!relsByLinked.has(r.linkedRelationshipId)) {
+        relsByLinked.set(r.linkedRelationshipId, []);
+      }
+      relsByLinked.get(r.linkedRelationshipId).push(r);
+    }
   }
   function relationshipsForIdentifier(ref) {
-    const out = rels.filter(r => r.id === ref || r.identifier === ref);
-    const ids = new Set(out.map(r => r.id));
-    for (const r of rels) if (r.linkedRelationshipId && ids.has(r.linkedRelationshipId)) out.push(r);
+    const out = [...(relsByRef.get(ref) || [])];
+    const seen = new Set(out);
+    for (const r of [...out]) {
+      for (const linked of relsByLinked.get(r.id) || []) {
+        if (!seen.has(linked)) { seen.add(linked); out.push(linked); }
+      }
+    }
     return out;
   }
 
-  function leaf(raw) {
+  function leaf(raw, depth = 0) {
     const out = result();
+    if (depth > 32) return out; // pathological nesting: no stack overflow
     let e = String(raw).trim();
     if (!e) return out;
-    if (e.startsWith('"') && e.endsWith('"')) e = e.slice(1, -1);
+    if (e.startsWith('"') && e.endsWith('"') && e.length > 1) e = e.slice(1, -1);
+    // strip repeated element==/element!= prefixes iteratively
+    // ('element=='.repeat(5000) must not recurse)
+    let negate = false;
+    for (;;) {
+      const l = e.toLowerCase();
+      if (l.startsWith('element==')) { e = e.slice('element=='.length).trim(); continue; }
+      if (l.startsWith('element!=')) {
+        negate = !negate; e = e.slice('element!='.length).trim(); continue;
+      }
+      break;
+    }
+    if (negate) {
+      const inner = leaf(e, depth + 1);
+      const addNegated = (list) => list.forEach(el => {
+        if (el && el.type !== 'Group' && !inner.elements.has(el.id)) {
+          out.elements.add(el.id);
+        }
+      });
+      addNegated(elements);
+      return out;
+    }
     const lower = e.toLowerCase();
     const addElements = (list) => list.forEach(el => { if (el) out.elements.add(el.id); });
     const addRels = (list) => list.forEach(r => { if (r) out.relationships.add(r.id); });
 
     if (e === '*') { addElements(elements.filter(el => el.type !== 'Group')); return out; }
-    if (lower.startsWith('element==')) return leaf(e.slice('element=='.length));
-    if (lower.startsWith('element!=')) {
-      const inner = leaf(e.slice('element!='.length));
-      addElements(elements.filter(el => el.type !== 'Group' && !inner.elements.has(el.id)));
-      return out;
-    }
     if (lower.startsWith('relationship==')) {
       const ref = e.slice('relationship=='.length);
       if (ref === '*') addRels(rels);
-      else if (ref.includes('->')) return leaf(ref);
+      else if (ref.includes('->')) return leaf(ref, depth + 1);
       else addRels(relationshipsForIdentifier(ref));
       return out;
     }
@@ -158,17 +286,18 @@ function evaluateExpression(workspace, expr, options = {}) {
       if (afferent) ref = ref.slice(2);
       if (efferent) ref = ref.slice(0, -2);
       ref = ref.trim();
-      const targets = /^(element|relationship)\./i.test(ref) || ref.includes('==')
-        ? [...leaf(ref).elements].map(id => indexElements(workspace).get(id)).filter(Boolean)
+      const targets = /^(element|relationship)\./i.test(ref) ||
+          ref.includes('==') || ref.includes('!=')
+        ? [...leaf(ref, depth + 1).elements].map(id => index.byId.get(id)).filter(Boolean)
         : elementsForIdentifier(ref);
       addElements(targets);
       const targetIds = new Set(targets.map(t => t.id));
       for (const r of rels) {
         if (afferent && targetIds.has(r.destinationId)) {
-          const s = indexElements(workspace).get(r.sourceId); if (s) out.elements.add(s.id);
+          const s = index.byId.get(r.sourceId); if (s) out.elements.add(s.id);
         }
         if (efferent && targetIds.has(r.sourceId)) {
-          const d = indexElements(workspace).get(r.destinationId); if (d) out.elements.add(d.id);
+          const d = index.byId.get(r.destinationId); if (d) out.elements.add(d.id);
         }
       }
       return out;
@@ -176,23 +305,28 @@ function evaluateExpression(workspace, expr, options = {}) {
     if ((m = e.match(/^element\.tag(!=|==)(.+)$/i))) {
       const tags = m[2].split(',').map(s => s.trim()).filter(Boolean);
       addElements(elements.filter(el => el.type !== 'Group' &&
-        (m[1] === '==' ? hasAllTags(workspace, el, tags) : !hasAllTags(workspace, el, tags))));
+        (m[1] === '==' ? hasAllTags(workspace, el, tags, ctx) : !hasAllTags(workspace, el, tags, ctx))));
       return out;
     }
     if ((m = e.match(/^relationship\.tag(!=|==)(.+)$/i))) {
       const tags = m[2].split(',').map(s => s.trim()).filter(Boolean);
-      addRels(rels.filter(r => m[1] === '==' ? hasAllTags(workspace, r, tags)
-        : !hasAllTags(workspace, r, tags)));
+      addRels(rels.filter(r => m[1] === '==' ? hasAllTags(workspace, r, tags, ctx)
+        : !hasAllTags(workspace, r, tags, ctx)));
       return out;
     }
-    if ((m = e.match(/^element\.type==(.+)$/i))) {
-      const type = TYPE_EXPRESSIONS[m[1].trim().toLowerCase().replace(/[\s_-]/g, '')] || m[1].trim();
-      addElements(elements.filter(el => el.type.toLowerCase() === type.toLowerCase()));
+    if ((m = e.match(/^element\.type(!=|==)(.+)$/i))) {
+      const key = m[2].trim().toLowerCase().replace(/[\s_-]/g, '');
+      const type = Object.prototype.hasOwnProperty.call(TYPE_EXPRESSIONS, key)
+        ? TYPE_EXPRESSIONS[key] : m[2].trim();
+      addElements(elements.filter(el => el.type !== 'Group' &&
+        (m[1] === '=='
+          ? String(el.type || '').toLowerCase() === type.toLowerCase()
+          : String(el.type || '').toLowerCase() !== type.toLowerCase())));
       return out;
     }
     if ((m = e.match(/^element\.technology(!=|==)(.+)$/i))) {
       const tech = m[2].trim();
-      const byId = indexElements(workspace);
+      const byId = index.byId;
       const techOf = (el) => el.technology ||
         (el.instanceOf ? (byId.get(el.instanceOf) || {}).technology : '') || '';
       addElements(elements.filter(el =>
@@ -200,31 +334,36 @@ function evaluateExpression(workspace, expr, options = {}) {
         (m[1] === '==' ? techOf(el) === tech : techOf(el) !== tech)));
       return out;
     }
-    if ((m = e.match(/^element\.parent==(.+)$/i))) {
-      const parents = elementsForIdentifier(m[1].trim());
+    if ((m = e.match(/^element\.parent(!=|==)(.+)$/i))) {
+      const parents = elementsForIdentifier(m[2].trim());
       const parentIds = new Set(parents.map(p => p.id));
       // also allow a bare parent name segment (element.parent==b for a.b)
-      addElements(elements.filter(el => el.parentId &&
-        (parentIds.has(el.parentId) || el.parentId.endsWith('.' + m[1].trim()))));
+      addElements(elements.filter(el => el.type !== 'Group' &&
+        (m[1] === '=='
+          ? !!el.parentId &&
+            (parentIds.has(el.parentId) || el.parentId.endsWith('.' + m[2].trim()))
+          : !(el.parentId &&
+            (parentIds.has(el.parentId) || el.parentId.endsWith('.' + m[2].trim()))))));
       return out;
     }
-    if ((m = e.match(/^element\.group==(.+)$/i))) {
+    if ((m = e.match(/^element\.group(!=|==)(.+)$/i))) {
       // upstream: exact group name only, subgroups do not leak in
       // (including a group by identifier still expands to subgroups)
-      const groupName = m[1].trim();
-      addElements(elements.filter(el => el.type !== 'Group' && el.group === groupName));
+      const groupName = m[2].trim();
+      addElements(elements.filter(el => el.type !== 'Group' &&
+        (m[1] === '==' ? el.group === groupName : el.group !== groupName)));
       return out;
     }
     if ((m = e.match(/^element\.properties\[(.+)\]==(.*)$/i))) {
-      addElements(elements.filter(el => hasProperty(workspace, el, m[1], m[2])));
+      addElements(elements.filter(el => hasProperty(workspace, el, m[1], m[2], ctx)));
       return out;
     }
     if ((m = e.match(/^relationship\.properties\[(.+)\]==(.*)$/i))) {
-      addRels(rels.filter(r => hasProperty(workspace, r, m[1], m[2])));
+      addRels(rels.filter(r => hasProperty(workspace, r, m[1], m[2], ctx)));
       return out;
     }
     if ((m = e.match(/^relationship\.(source|destination)==(.+)$/i))) {
-      const inner = leaf(m[2].trim());
+      const inner = leaf(m[2].trim(), depth + 1);
       const ids = inner.elements.size ? inner.elements
         : new Set(elementsForIdentifier(m[2].trim()).map(el => el.id));
       addRels(rels.filter(r => ids.has(m[1].toLowerCase() === 'source' ? r.sourceId : r.destinationId)));
@@ -242,7 +381,7 @@ function evaluateExpression(workspace, expr, options = {}) {
     }
     if (e.endsWith('.*')) {
       const parent = resolveId(e.slice(0, -2));
-      if (parent) addElements(childrenOf(workspace, parent.id));
+      if (parent) addElements(getChildren(workspace).get(parent.id) || []);
       return out;
     }
     addElements(elementsForIdentifier(e));
@@ -254,8 +393,9 @@ function evaluateExpression(workspace, expr, options = {}) {
     return text.split(/\s*\|\|\s*/).map(evalAnd).reduce(union, result());
   }
   function evalAnd(text) {
-    const parts = text.split(/\s*&&\s*/);
-    return parts.map(leaf).reduce((a, b) => intersect(a, b));
+    const parts = text.split(/\s*&&\s*/).filter(part => part.trim());
+    if (!parts.length) return result();
+    return parts.map(part => leaf(part)).reduce((a, b) => intersect(a, b));
   }
   return evalOr(String(expr));
 }
@@ -276,21 +416,70 @@ function isGeneratedViewKey(view) {
  * Resolve which elements/relationships a view shows.
  * Returns { elements, relationships, boundary } where relationships are
  * mapped onto visible ancestors (e.g. a container relationship shown in a
- * system context view becomes a system relationship).
+ * system context view becomes a system relationship). A cyclic filtered
+ * view resolves to an empty view with a `warnings` array instead of
+ * throwing; a long acyclic filtered chain is resolved iteratively.
+ * Include/exclude statements are applied in source order when the view
+ * carries `operations` (parser output); views without it (JSON import,
+ * hand-built) fall back to include-then-exclude.
  */
-function resolveView(workspace, view, _depth = 0) {
-  if (_depth > 16) throw new Error('Cyklický filtered view');
-  const byId = indexElements(workspace);
+function resolveView(workspace, view) {
+  const index = getIndex(workspace);
+  const byId = index.byId;
+  const childrenByParent = getChildren(workspace);
   const elements = workspace.model.elements;
   const rels = workspace.model.relationships;
+  const ctx = { byId, relById: relIndexOf(workspace) };
+  const groups = buildGroupIndex(workspace);
   const visible = new Set();
+  const visibleDescendants = new Map(); // id -> count of visible descendants
+  const ssiBySystem = new Map(); // system id -> visible software system instances
+  const ciBySystem = new Map(); // system id -> visible container instances
   const includedRelIds = new Set();
   const excludedRelIds = new Set();
+  const expandedDeploymentNodes = new Set();
   let boundary = null;
   let reluctant = false;
 
-  const scope = view.scopeId ? (byId.get(view.scopeId) || resolveElementId(workspace, view.scopeId)) : null;
+  const scope = view.scopeId
+    ? (byId.get(view.scopeId) || resolveWithIndex(workspace, index, view.scopeId))
+    : null;
   if (view.type === 'container' || view.type === 'component') boundary = scope;
+
+  const bump = (map, key, delta) => {
+    if (!key) return;
+    const next = (map.get(key) || 0) + delta;
+    if (next <= 0) map.delete(key); else map.set(key, next);
+  };
+  const setVisible = (el) => {
+    if (!el || visible.has(el.id)) return false;
+    visible.add(el.id);
+    for (const a of ancestorsOf(byId, el)) bump(visibleDescendants, a.id, 1);
+    if (el.type === 'Software System Instance') bump(ssiBySystem, el.instanceOf, 1);
+    if (el.type === 'Container Instance') {
+      const container = byId.get(el.instanceOf);
+      if (container) bump(ciBySystem, container.parentId, 1);
+    }
+    return true;
+  };
+  const unsetVisible = (el) => {
+    if (!el || !visible.has(el.id)) return false;
+    visible.delete(el.id);
+    for (const a of ancestorsOf(byId, el)) bump(visibleDescendants, a.id, -1);
+    if (el.type === 'Software System Instance') bump(ssiBySystem, el.instanceOf, -1);
+    if (el.type === 'Container Instance') {
+      const container = byId.get(el.instanceOf);
+      if (container) bump(ciBySystem, container.parentId, -1);
+    }
+    return true;
+  };
+  const clearVisible = () => {
+    visible.clear();
+    visibleDescendants.clear();
+    ssiBySystem.clear();
+    ciBySystem.clear();
+    expandedDeploymentNodes.clear();
+  };
 
   const permitted = (el) => {
     if (!el || el.type === 'Group' || el.type === 'Deployment Group') return false;
@@ -311,8 +500,10 @@ function resolveView(workspace, view, _depth = 0) {
         if (!['Deployment Node', 'Infrastructure Node', 'Container Instance',
               'Software System Instance'].includes(el.type)) return false;
         if (view.environment && el.environment &&
-            el.environment.toLowerCase() !== String(view.environment).toLowerCase()) return false;
-        if (scope && el.type === 'Software System Instance' && el.instanceOf === scope.id) return false;
+            String(el.environment).toLowerCase() !==
+              String(view.environment).toLowerCase()) return false;
+        if (scope && el.type === 'Software System Instance' &&
+            el.instanceOf === scope.id) return false;
         if (scope && el.type === 'Container Instance') {
           const container = byId.get(el.instanceOf);
           if (!container || container.parentId !== scope.id) return false;
@@ -323,31 +514,59 @@ function resolveView(workspace, view, _depth = 0) {
         return true;
     }
   };
-  const descendantsOf = (el) => elements.filter(e =>
-    ancestorsOf(byId, e).some(a => a.id === el.id));
+
+  let instancesByTarget = null;
+  const instancesOf = (id) => {
+    if (!instancesByTarget) {
+      instancesByTarget = new Map();
+      for (const e of elements) {
+        if (!e.instanceOf || !String(e.type || '').endsWith('Instance')) continue;
+        if (!instancesByTarget.has(e.instanceOf)) instancesByTarget.set(e.instanceOf, []);
+        instancesByTarget.get(e.instanceOf).push(e);
+      }
+    }
+    return instancesByTarget.get(id) || [];
+  };
+
   const add = (idOrEl, force = false) => {
     const el = typeof idOrEl === 'string' ? byId.get(idOrEl) : idOrEl;
     if (!el) return false;
     if (el.type === 'Group') {
-      (groupMembers(workspace, el.name) || []).forEach(m => add(m, force));
-      return true;
+      let any = false;
+      for (const m of groups.lookup(el.name) || []) if (add(m, force)) any = true;
+      return any;
     }
     if (view.type === 'deployment' && !force) {
       // include <software system|container> expands to its instances,
       // include <deployment node> expands to everything inside it
       if (el.type === 'Software System' || el.type === 'Container') {
-        const instances = elements.filter(e => e.instanceOf === el.id &&
-          e.type.endsWith('Instance'));
-        return instances.map(inst => add(inst)).some(Boolean);
+        let any = false;
+        for (const inst of instancesOf(el.id)) if (add(inst)) any = true;
+        return any;
       }
       if (el.type === 'Deployment Node') {
         if (!permitted(el)) return false;
-        visible.add(el.id);
-        ancestorsOf(byId, el).forEach(a => {
-          if (a.type === 'Deployment Node') visible.add(a.id);
-        });
-        descendantsOf(el).forEach(child => add(child));
-        return true;
+        if (expandedDeploymentNodes.has(el.id)) return true;
+        // iterative subtree expansion: the recursive form re-expanded
+        // every descendant node and was exponential in nesting depth
+        const stack = [el];
+        let any = false;
+        while (stack.length) {
+          const node = stack.pop();
+          if (node.type === 'Deployment Node') {
+            if (expandedDeploymentNodes.has(node.id)) continue;
+            expandedDeploymentNodes.add(node.id);
+            if (setVisible(node)) any = true;
+            for (const a of ancestorsOf(byId, node)) {
+              if (a.type === 'Deployment Node') setVisible(a);
+            }
+            const kids = childrenByParent.get(node.id) || [];
+            for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+          } else if (add(node)) {
+            any = true;
+          }
+        }
+        return any;
       }
     }
     if (!force && !permitted(el)) return false;
@@ -356,109 +575,143 @@ function resolveView(workspace, view, _depth = 0) {
       if (view.type === 'deployment') {
         // a software system instance and container instances of the same
         // system are parent/child: never both (upstream check)
-        const conflict = [...visible].map(id => byId.get(id)).filter(Boolean)
-          .some(other => {
-            if (el.type === 'Software System Instance' &&
-                other.type === 'Container Instance') {
-              const container = byId.get(other.instanceOf);
-              return container && container.parentId === el.instanceOf;
-            }
-            if (el.type === 'Container Instance' &&
-                other.type === 'Software System Instance') {
-              const container = byId.get(el.instanceOf);
-              return container && container.parentId === other.instanceOf;
-            }
-            return false;
-          });
-        if (conflict) return false;
+        if (el.type === 'Software System Instance' && ciBySystem.has(el.instanceOf)) {
+          return false;
+        }
+        if (el.type === 'Container Instance') {
+          const container = byId.get(el.instanceOf);
+          if (container && ssiBySystem.has(container.parentId)) return false;
+        }
       } else if (['systemlandscape', 'systemcontext', 'container',
                   'component', 'custom'].includes(view.type)) {
         // parent and child must not both be in a static view
         if (ancestorsOf(byId, el).some(a => visible.has(a.id))) return false;
-        if (elements.some(e => visible.has(e.id) &&
-            ancestorsOf(byId, e).some(a => a.id === el.id))) return false;
+        if (visibleDescendants.has(el.id)) return false;
       }
     }
-    visible.add(el.id);
+    setVisible(el);
     if (view.type === 'deployment') {
-      ancestorsOf(byId, el).forEach(a => { if (a.type === 'Deployment Node') visible.add(a.id); });
+      for (const a of ancestorsOf(byId, el)) {
+        if (a.type === 'Deployment Node') setVisible(a);
+      }
     }
     return true;
   };
+
+  const removeSubtree = (el) => {
+    const stack = [el];
+    while (stack.length) {
+      const node = stack.pop();
+      unsetVisible(node);
+      for (const kid of childrenByParent.get(node.id) || []) stack.push(kid);
+    }
+  };
   const remove = (el) => {
     if (!el) return;
+    expandedDeploymentNodes.clear();
+    if (el.type === 'Group') {
+      for (const m of groups.lookup(el.name) || []) remove(m);
+      return;
+    }
     if (view.type === 'deployment') {
       if (el.type === 'Software System' || el.type === 'Container') {
-        elements.filter(e => e.instanceOf === el.id && e.type.endsWith('Instance'))
-          .forEach(inst => visible.delete(inst.id));
+        for (const inst of instancesOf(el.id)) unsetVisible(inst);
         return;
       }
-      if (el.type === 'Deployment Node') {
-        visible.delete(el.id);
-        descendantsOf(el).forEach(child => visible.delete(child.id));
-        return;
-      }
+      if (el.type === 'Deployment Node') { removeSubtree(el); return; }
     }
-    visible.delete(el.id);
-  };
-  const neighbours = (ids, types) => {
-    const out = new Set();
-    for (const r of rels) {
-      if (ids.has(r.sourceId)) out.add(r.destinationId);
-      if (ids.has(r.destinationId)) out.add(r.sourceId);
-    }
-    return [...out].map(id => byId.get(id)).filter(el => el && (!types || types.includes(el.type)));
+    unsetVisible(el);
   };
 
-  const includeItems = view.include || [];
-  const includeAll = includeItems.includes('*') || includeItems.includes('*?');
-  reluctant = includeItems.includes('*?');
-  const explicit = includeItems.filter(i => i !== '*' && i !== '*?');
+  let adjacency = null;
+  const neighbours = (ids, types) => {
+    if (!adjacency) {
+      adjacency = new Map();
+      const link = (a, b) => {
+        if (!adjacency.has(a)) adjacency.set(a, new Set());
+        adjacency.get(a).add(b);
+      };
+      for (const r of rels) { link(r.sourceId, r.destinationId); link(r.destinationId, r.sourceId); }
+    }
+    const out = new Set();
+    for (const id of ids) {
+      for (const other of adjacency.get(id) || []) out.add(other);
+    }
+    return [...out].map(id => byId.get(id))
+      .filter(el => el && (!types || types.includes(el.type)));
+  };
 
   if (view.type === 'filtered') {
-    const base = workspace.views.find(v => v.key === view.baseViewKey);
-    if (base) {
-      const resolved = resolveView(workspace, base, _depth + 1);
-      boundary = resolved.boundary;
-      const tags = view.filterTags || [];
-      const mode = String(view.filterMode || 'exclude').toLowerCase();
-      for (const e of resolved.elements) {
-        const hasTag = tags.some(t => hasAllTags(workspace, e, [t]));
-        if (mode === 'exclude' ? !hasTag : hasTag) visible.add(e.id);
+    // walk the base chain iteratively: long acyclic chains are fine, a
+    // real cycle is reported (not thrown) with the chain that closes it
+    const chain = [];
+    const seenViews = new Set();
+    let current = view;
+    while (current && current.type === 'filtered') {
+      if (seenViews.has(current)) {
+        const keys = [...chain.map(v => v.key), current.key].join(' -> ');
+        const message = messagesFor(workspace.lang || 'cs')
+          .filteredCycle(view.key, keys);
+        if (Array.isArray(workspace.warnings) &&
+            !workspace.warnings.some(w => w.message === message)) {
+          workspace.warnings.push({ line: view.line || 0, message });
+        }
+        return { elements: [], relationships: [], boundary: null, warnings: [message] };
       }
-      const relationships = resolved.relationships.filter(r => {
-        if (!visible.has(r.sourceId) || !visible.has(r.destinationId)) return false;
-        const hasTag = tags.some(t => hasAllTags(workspace, r, [t]));
-        return mode === 'exclude' ? !hasTag : hasTag;
-      });
-      return { elements: elements.filter(e => visible.has(e.id)), relationships, boundary };
+      seenViews.add(current);
+      chain.push(current);
+      current = workspace.views.find(v => v.key === current.baseViewKey) || null;
     }
-    return { elements: [], relationships: [], boundary: null };
+    if (!current) return { elements: [], relationships: [], boundary: null };
+    let resolved = resolveView(workspace, current);
+    boundary = resolved.boundary;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const filter = chain[i];
+      const tags = filter.filterTags || [];
+      const mode = String(filter.filterMode || 'exclude').toLowerCase() === 'include'
+        ? 'include' : 'exclude';
+      const keep = (item) => {
+        const hasTag = tags.some(t => hasAllTags(workspace, item, [t], ctx));
+        return mode === 'exclude' ? !hasTag : hasTag;
+      };
+      const keptElements = resolved.elements.filter(keep);
+      const keptIds = new Set(keptElements.map(e => e.id));
+      resolved = {
+        elements: keptElements,
+        relationships: resolved.relationships.filter(r =>
+          keptIds.has(r.sourceId) && keptIds.has(r.destinationId) && keep(r)),
+        boundary,
+      };
+    }
+    return resolved;
   }
 
   if (view.type === 'dynamic') {
+    const relByRef = new Map();
+    const relByPair = new Map();
+    for (const r of rels) {
+      if (!relByRef.has(r.id)) relByRef.set(r.id, r);
+      if (r.identifier && !relByRef.has(r.identifier)) relByRef.set(r.identifier, r);
+      const pair = `${r.sourceId}\u0000${r.destinationId}`;
+      if (!relByPair.has(pair)) relByPair.set(pair, r);
+    }
     const relationships = [];
-    const seenOrders = new Set();
     for (const r of view.dynamicRelationships || []) {
       if (r.invalid) continue;
       const modelRel = r.relationshipId
-        ? rels.find(x => x.id === r.relationshipId || x.identifier === r.relationshipId)
-        : rels.find(x => x.sourceId === r.sourceId && x.destinationId === r.destinationId) ||
-          rels.find(x => x.sourceId === r.destinationId && x.destinationId === r.sourceId);
-      if (!modelRel && !r.relationshipId && r.sourceId) {
-        // non-existent relationship: not rendered
-        if (!r.fromJson) continue;
-      }
+        ? relByRef.get(r.relationshipId)
+        : relByPair.get(`${r.sourceId}\u0000${r.destinationId}`) ||
+          relByPair.get(`${r.destinationId}\u0000${r.sourceId}`);
+      if (!modelRel && !r.relationshipId && r.sourceId && !r.fromJson) continue;
       const sourceId = r.sourceId || (modelRel && modelRel.sourceId);
       const destinationId = r.destinationId || (modelRel && modelRel.destinationId);
       if (!byId.has(sourceId) || !byId.has(destinationId)) continue;
       add(sourceId, true); add(destinationId, true);
-      ancestorsOf(byId, byId.get(sourceId)).forEach(a => {
-        if (a.type === 'Deployment Node') visible.add(a.id);
-      });
-      ancestorsOf(byId, byId.get(destinationId)).forEach(a => {
-        if (a.type === 'Deployment Node') visible.add(a.id);
-      });
+      for (const id of [sourceId, destinationId]) {
+        for (const a of ancestorsOf(byId, byId.get(id))) {
+          if (a.type === 'Deployment Node') setVisible(a);
+        }
+      }
       relationships.push({
         ...(modelRel || {}),
         id: modelRel ? modelRel.id : (r.relationshipId || `dyn-${relationships.length}`),
@@ -469,17 +722,13 @@ function resolveView(workspace, view, _depth = 0) {
         order: r.order, response: !!r.response,
         url: r.url || (modelRel ? modelRel.url : undefined),
       });
-      seenOrders.add(r.order);
     }
     relationships.sort((a, b) => String(a.order || '').localeCompare(
       String(b.order || ''), undefined, { numeric: true }));
     return { elements: elements.filter(e => visible.has(e.id)), relationships, boundary: null };
   }
 
-  // scope element itself: only system context shows it without include
-  if (view.type === 'systemcontext' && scope) add(scope, true);
-
-  if (includeAll) {
+  const applyIncludeAll = () => {
     switch (view.type) {
       case 'systemlandscape':
       case 'model': {
@@ -496,7 +745,7 @@ function resolveView(workspace, view, _depth = 0) {
           neighbours(new Set([scope.id]), ['Person', 'Software System', 'Custom Element'])
             .forEach(e => add(e));
           // neighbours of the scope's containers, mapped to their system
-          const kids = childrenOf(workspace, scope.id);
+          const kids = childrenByParent.get(scope.id) || [];
           for (const el of neighbours(new Set(kids.map(k => k.id)))) {
             if (el.type === 'Container' && el.parentId && el.parentId !== scope.id) add(el.parentId);
             else if (['Person', 'Custom Element'].includes(el.type)) add(el);
@@ -506,10 +755,12 @@ function resolveView(workspace, view, _depth = 0) {
       }
       case 'container':
       case 'component': {
-        const kids = scope ? childrenOf(workspace, scope.id).filter(e => e.type !== 'Group') : [];
+        const kids = (scope ? childrenByParent.get(scope.id) || [] : [])
+          .filter(e => e.type !== 'Group');
         kids.forEach(e => add(e));
         const kidIds = new Set(kids.map(k => k.id));
-        for (const el of neighbours(kidIds)) {
+        const kidNeighbours = neighbours(kidIds);
+        for (const el of kidNeighbours) {
           if (kidIds.has(el.id)) continue;
           if (['Person', 'Software System', 'Custom Element'].includes(el.type)) add(el);
           else if (view.type === 'container' && el.type === 'Container' && el.parentId) add(el.parentId);
@@ -523,8 +774,9 @@ function resolveView(workspace, view, _depth = 0) {
         }
         // containers of the same system connected to scoped components
         if (view.type === 'component' && scope && scope.parentId) {
-          for (const c of childrenOf(workspace, scope.parentId)) {
-            if (c.id !== scope.id && neighbours(kidIds).some(el => el.id === c.id)) add(c);
+          const neighbourIds = new Set(kidNeighbours.map(el => el.id));
+          for (const c of childrenByParent.get(scope.parentId) || []) {
+            if (c.id !== scope.id && neighbourIds.has(c.id)) add(c);
           }
         }
         break;
@@ -539,7 +791,8 @@ function resolveView(workspace, view, _depth = 0) {
            'Software System Instance', 'Custom Element']
             .includes(e.type) &&
           (!view.environment || (e.environment &&
-            e.environment.toLowerCase() === String(view.environment).toLowerCase()) ||
+            String(e.environment).toLowerCase() ===
+              String(view.environment).toLowerCase()) ||
             e.type === 'Custom Element'));
         inEnv.forEach(e => add(e));
         neighbours(new Set(visible), ['Custom Element']).forEach(e => add(e));
@@ -547,46 +800,100 @@ function resolveView(workspace, view, _depth = 0) {
       }
       default: break;
     }
-  }
-  if (view.type === 'components-auto' && !includeAll && !explicit.length) {
-    elements.filter(e => e.type !== 'Group' && e.type !== 'Deployment Group')
-      .forEach(e => add(e, true));
-  }
+  };
 
-  for (const item of explicit) {
-    if (isExpression(item) || !resolveElementId(workspace, item)) {
-      const evaluated = evaluateExpression(workspace, item);
-      evaluated.elements.forEach(id => add(id));
-      evaluated.relationships.forEach(id => includedRelIds.add(id));
-    } else {
-      add(resolveElementId(workspace, item));
+  const applyInclude = (items) => {
+    if (items.includes('*') || items.includes('*?')) {
+      reluctant = items.includes('*?') && !items.includes('*') ? true
+        : items.includes('*') && !items.includes('*?') ? false : reluctant;
+      applyIncludeAll();
     }
+    for (const item of items) {
+      if (item === '*' || item === '*?') continue;
+      const resolved = isExpression(item)
+        ? null : resolveWithIndex(workspace, index, item);
+      if (resolved) {
+        add(resolved);
+      } else {
+        const evaluated = evaluateExpression(workspace, item);
+        evaluated.elements.forEach(id => add(id));
+        evaluated.relationships.forEach(id => {
+          includedRelIds.add(id);
+          excludedRelIds.delete(id);
+        });
+      }
+    }
+  };
+  const applyExclude = (items) => {
+    for (const item of items) {
+      if (item === '*') {
+        clearVisible();
+        if (view.type === 'systemcontext' && scope) add(scope, true);
+        continue;
+      }
+      const evaluated = evaluateExpression(workspace, item);
+      evaluated.relationships.forEach(id => {
+        excludedRelIds.add(id);
+        includedRelIds.delete(id);
+      });
+      evaluated.elements.forEach(id => {
+        if (view.type === 'systemcontext' && scope && id === scope.id) return;
+        // exclude <deployment node> removes its instances too, exclude
+        // <system|container> removes their instances (upstream remove)
+        remove(byId.get(id) || resolveWithIndex(workspace, index, id));
+        const el = byId.get(id);
+        if (el) unsetVisible(el);
+      });
+      if (!evaluated.elements.size && !evaluated.relationships.size) {
+        const el = byId.get(item);
+        if (el) unsetVisible(el);
+      }
+    }
+  };
+
+  // scope element itself: only system context shows it without include
+  if (view.type === 'systemcontext' && scope) add(scope, true);
+
+  const operations = Array.isArray(view.operations) && view.operations.length
+    ? view.operations
+    : null;
+  if (view.type === 'components-auto' &&
+      !(view.include || []).length && !operations) {
+    applyIncludeAll();
   }
-  for (const item of view.exclude || []) {
-    if (item === '*') { visible.clear(); if (view.type === 'systemcontext' && scope) add(scope, true); continue; }
-    const evaluated = evaluateExpression(workspace, item);
-    evaluated.relationships.forEach(id => excludedRelIds.add(id));
-    evaluated.elements.forEach(id => {
-      if (view.type === 'systemcontext' && scope && id === scope.id) return;
-      // exclude <deployment node> removes its instances too, exclude
-      // <system|container> removes their instances (upstream remove)
-      remove(byId.get(id) || resolveElementId(workspace, id));
-      visible.delete(id);
-    });
-    // plain identifier that is also a relationship identifier
-    if (!evaluated.elements.size && !evaluated.relationships.size) visible.delete(item);
+  if (operations) {
+    for (const op of operations) {
+      if (!op) continue;
+      if (op.kind === 'exclude') applyExclude(op.items || []);
+      else applyInclude(op.items || []);
+    }
+  } else {
+    // legacy / JSON-imported views: include first, then exclude
+    reluctant = (view.include || []).includes('*?');
+    applyInclude(view.include || []);
+    reluctant = (view.include || []).includes('*?');
+    applyExclude(view.exclude || []);
   }
 
+  const ancestorMemo = new Map();
   const visibleAncestor = (id) => {
+    if (ancestorMemo.has(id)) return ancestorMemo.get(id);
+    const path = [];
     let cur = byId.get(id);
-    while (cur) {
-      if (visible.has(cur.id)) return cur.id;
+    let result = null;
+    const guard = new Set();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      path.push(cur.id);
+      if (visible.has(cur.id)) { result = cur.id; break; }
+      if (ancestorMemo.has(cur.id)) { result = ancestorMemo.get(cur.id); break; }
       cur = cur.parentId ? byId.get(cur.parentId) : null;
     }
-    return null;
+    for (const pathId of path) ancestorMemo.set(pathId, result);
+    return result;
   };
   const scopeChildIds = boundary
-    ? new Set(childrenOf(workspace, boundary.id).map(e => e.id)) : null;
+    ? new Set((childrenByParent.get(boundary.id) || []).map(e => e.id)) : null;
   const sortedRels = [...rels].sort((a, b) => {
     const score = (r) => (visible.has(r.sourceId) && visible.has(r.destinationId) ? 0 : 2) +
       (r.implied ? 1 : 0);
@@ -621,7 +928,7 @@ function resolveView(workspace, view, _depth = 0) {
  *  names match upstream; severities stay UI-sensible unless configured). */
 function inspectWorkspace(workspace, lang) {
   const msg = messagesFor(lang);
-  const props = {};
+  const props = Object.create(null);
   const collectProps = (obj) => {
     for (const [k, v] of Object.entries(obj || {})) props[k.toLowerCase()] = v;
   };
@@ -630,7 +937,14 @@ function inspectWorkspace(workspace, lang) {
   collectProps((workspace.configuration || {}).properties);
   if (String(props['structurizr.inspection']).toLowerCase() === 'false') return [];
   const violations = [];
-  const byId = indexElements(workspace);
+  const index = getIndex(workspace);
+  const byId = index.byId;
+  const relById = relIndexOf(workspace);
+  const childrenByParent = getChildren(workspace);
+  const hasContainer = new Set();
+  for (const e of workspace.model.elements) {
+    if (e.type === 'Container' && e.parentId) hasContainer.add(e.parentId);
+  }
   // Upstream PropertyBasedSeverityStrategy: property holders are searched
   // most-specific first (element, parent, grandparent, model, workspace;
   // relationship, linked relationship, source, source parent, model,
@@ -643,12 +957,23 @@ function inspectWorkspace(workspace, lang) {
     ...(workspace.viewProperties || {}),
     ...((workspace.configuration || {}).properties || {}),
   };
+  const lowerCache = new WeakMap();
   const lowerProps = (obj) => {
-    const out = {};
-    for (const [k, v] of Object.entries(obj || {})) out[k.toLowerCase()] = v;
+    if (!obj || typeof obj !== 'object') return Object.create(null);
+    const entries = Object.entries(obj);
+    const cached = lowerCache.get(obj);
+    if (cached && cached.entries.length === entries.length &&
+        cached.entries.every(([k, v], i) => entries[i][0] === k && entries[i][1] === v)) {
+      return cached.lower;
+    }
+    const out = Object.create(null);
+    for (const [k, v] of entries) out[k.toLowerCase()] = v;
+    lowerCache.set(obj, { entries, lower: out });
     return out;
   };
+  const candidateCache = new Map();
   const candidateKeys = (type) => {
+    if (candidateCache.has(type)) return candidateCache.get(type);
     const parts = type.toLowerCase().split('.');
     const candidates = ['structurizr.inspection.' + parts.join('.')];
     for (let n = parts.length - 1; n >= 1; n--) {
@@ -657,12 +982,16 @@ function inspectWorkspace(workspace, lang) {
     candidates.push('structurizr.inspection.*');
     // relationship[source->destination] types only match the specific
     // type and its own wildcard (upstream truncates the rest)
-    if (type.includes('.relationship[')) return candidates.slice(0, 2);
-    return candidates;
+    const result = type.includes('.relationship[')
+      ? candidates.slice(0, 2) : candidates;
+    candidateCache.set(type, result);
+    return result;
   };
   const severityFromHolders = (type, holders) => {
     const candidates = candidateKeys(type);
-    for (const holder of [...(holders || [])].reverse()) {
+    const holderList = holders || [];
+    for (let hi = holderList.length - 1; hi >= 0; hi--) {
+      const holder = holderList[hi];
       if (!holder) continue;
       const all = lowerProps(holder);
       for (const key of candidates) {
@@ -685,7 +1014,8 @@ function inspectWorkspace(workspace, lang) {
       const source = byId.get(relationship.sourceId);
       const destination = byId.get(relationship.destinationId);
       if (source && destination &&
-          REL_TYPE_NAMES[source.type] && REL_TYPE_NAMES[destination.type]) {
+          Object.prototype.hasOwnProperty.call(REL_TYPE_NAMES, source.type) &&
+          Object.prototype.hasOwnProperty.call(REL_TYPE_NAMES, destination.type)) {
         const specific = type.replace('.relationship.',
           `.relationship[${REL_TYPE_NAMES[source.type]}->${REL_TYPE_NAMES[destination.type]}].`);
         const severity = severityFromHolders(specific, holders);
@@ -706,7 +1036,7 @@ function inspectWorkspace(workspace, lang) {
     const source = byId.get(r.sourceId);
     const sourceParent = source && source.parentId ? byId.get(source.parentId) : null;
     const linked = r.linkedRelationshipId
-      ? workspace.model.relationships.find(x => x.id === r.linkedRelationshipId) : null;
+      ? relById.get(r.linkedRelationshipId) : null;
     return [workspaceProps, modelProps,
       sourceParent && sourceParent.properties,
       source && source.properties,
@@ -736,21 +1066,23 @@ function inspectWorkspace(workspace, lang) {
     'Infrastructure Node': 'model.infrastructurenode.technology',
   };
   for (const e of workspace.model.elements) {
-    if (descriptionTypes[e.type] && !e.description) {
+    if (Object.prototype.hasOwnProperty.call(descriptionTypes, e.type) &&
+        !e.description) {
       push('warning', msg.noDescription(e), e.id, descriptionTypes[e.type], elementHolders(e));
     }
-    if (technologyTypes[e.type] && !e.technology) {
+    if (Object.prototype.hasOwnProperty.call(technologyTypes, e.type) &&
+        !e.technology) {
       push('warning', msg.noTechnology(e), e.id, technologyTypes[e.type], elementHolders(e));
     }
     if (e.instanceOf && !byId.has(e.instanceOf)) {
       push('error', msg.unknownInstanceOf(e), e.id, 'model.element.instance', elementHolders(e));
     }
     if (e.type === 'Deployment Node' &&
-        !workspace.model.elements.some(k => k.parentId === e.id)) {
+        !(childrenByParent.get(e.id) || []).length) {
       push('warning', msg.emptyDeploymentNode(e), e.id, 'model.deploymentnode.empty', elementHolders(e));
     }
     if (e.type === 'Software System') {
-      const hasContainers = workspace.model.elements.some(k => k.parentId === e.id && k.type === 'Container');
+      const hasContainers = hasContainer.has(e.id);
       if (hasContainers) {
         const doc = e.documentation || {};
         if (!(doc.sections || []).length) {
@@ -781,7 +1113,7 @@ function inspectWorkspace(workspace, lang) {
 
   const systems = workspace.model.elements.filter(e => e.type === 'Software System');
   const detailed = systems.filter(s =>
-    workspace.model.elements.some(k => k.parentId === s.id && k.type === 'Container') ||
+    hasContainer.has(s.id) ||
     ((s.documentation || {}).sections || []).length ||
     ((s.documentation || {}).decisions || []).length);
   if (detailed.length > 1) push('info', msg.multipleDetailed(), null, 'workspace.scope');
@@ -801,6 +1133,8 @@ function inspectWorkspace(workspace, lang) {
   }
 
   const inViews = new Set();
+  const viewKeys = new Set(workspace.views.map(v => v.key));
+  const viewByKeyEarly = new Map(workspace.views.map(v => [v.key, v]));
   for (const v of workspace.views) {
     if (isGeneratedViewKey(v)) {
       push('info', msg.generatedViewKey(v), null, 'views.view.key', [workspaceProps, viewSetProps, v.properties]);
@@ -809,8 +1143,29 @@ function inspectWorkspace(workspace, lang) {
       }
     }
     if (v.type === 'filtered' || v.type === 'image') {
-      if (v.type === 'filtered' && !workspace.views.some(b => b.key === v.baseViewKey)) {
-        push('error', msg.filteredUnknownBase(v), null, 'views.view.filtered', [workspaceProps, viewSetProps, v.properties]);
+      if (v.type === 'filtered') {
+        if (!viewKeys.has(v.baseViewKey)) {
+          push('error', msg.filteredUnknownBase(v), null, 'views.view.filtered', [workspaceProps, viewSetProps, v.properties]);
+        }
+        if (v.filterMode &&
+            !['include', 'exclude'].includes(String(v.filterMode).toLowerCase())) {
+          push('warning', msg.invalidFilterMode(v.key, v.filterMode), null,
+            'views.view.filtered', [workspaceProps, viewSetProps, v.properties]);
+        }
+        // detect a real cycle in the base chain (long acyclic chains pass)
+        const chain = [v.key];
+        const seen = new Set([v]);
+        let cur = viewByKeyEarly.get(v.baseViewKey);
+        while (cur && cur.type === 'filtered') {
+          chain.push(cur.key);
+          if (seen.has(cur)) {
+            push('error', msg.filteredCycle(v.key, chain.join(' -> ')), null,
+              'views.view.filtered', [workspaceProps, viewSetProps, v.properties]);
+            break;
+          }
+          seen.add(cur);
+          cur = viewByKeyEarly.get(cur.baseViewKey);
+        }
       }
       continue;
     }
@@ -819,7 +1174,8 @@ function inspectWorkspace(workspace, lang) {
     if (!resolved.elements.length) {
       push('warning', msg.emptyView(v), null, 'views.view.empty', [workspaceProps, viewSetProps, v.properties]);
     }
-    if (v.scopeId && !byId.has(v.scopeId) && !resolveElementId(workspace, v.scopeId)) {
+    if (v.scopeId && !byId.has(v.scopeId) &&
+        !resolveWithIndex(workspace, index, v.scopeId)) {
       push('error', msg.viewUnknownScope(v), null, 'views.view.scope', [workspaceProps, viewSetProps, v.properties]);
     }
   }
@@ -829,7 +1185,7 @@ function inspectWorkspace(workspace, lang) {
       push('info', msg.notInAnyView(e), e.id, 'model.element.noview', elementHolders(e));
     }
   }
-  for (const style of workspace.styles.elements) {
+  for (const style of (workspace.styles && workspace.styles.elements) || []) {
     if (style.metadata === false || String(style.metadata).toLowerCase() === 'false') {
       push('info', msg.styleMetadata(style), null, 'views.styles.element.metadata', [workspaceProps, viewSetProps, style.properties]);
     }
@@ -873,12 +1229,13 @@ function inspectWorkspace(workspace, lang) {
     }
   }
   workspace.properties = workspace.properties || {};
-  for (const sev of ['error', 'warning', 'info']) {
-    workspace.properties[`structurizr.inspection.${sev}`] =
-      String(violations.filter(v => v.severity === sev).length);
+  const counts = { error: 0, warning: 0, info: 0, ignore: 0 };
+  for (const v of violations) {
+    if (Object.prototype.hasOwnProperty.call(counts, v.severity)) counts[v.severity]++;
   }
-  workspace.properties['structurizr.inspection.ignore'] =
-    String(violations.filter(v => v.severity === 'ignore').length);
+  for (const sev of ['error', 'warning', 'info', 'ignore']) {
+    workspace.properties[`structurizr.inspection.${sev}`] = String(counts[sev]);
+  }
   return violations;
 }
 
@@ -890,10 +1247,22 @@ const RANK_DIRECTIONS = {
 };
 
 /** Export in the Structurizr JSON workspace format. Element and
- *  relationship ids are globally unique in the output. */
-function toStructurizrJson(workspace) {
+ *  relationship ids are globally unique in the output. Elements outside
+ *  the expected hierarchy (a person inside a system, a container at model
+ *  level, an instance outside a deployment node, ...) are preserved at a
+ *  fallback location with a warning instead of being silently dropped,
+ *  and relationships to non-exported endpoints are omitted rather than
+ *  left dangling. */
+function toStructurizrJson(workspace, lang) {
   const elements = workspace.model.elements;
   const byId = indexElements(workspace);
+  const msg = messagesFor(lang || workspace.lang || 'cs');
+  const warnOnce = (message) => {
+    if (!Array.isArray(workspace.warnings)) workspace.warnings = [];
+    if (!workspace.warnings.some(w => w.message === message)) {
+      workspace.warnings.push({ line: 0, message });
+    }
+  };
   // assign globally unique numeric ids
   const used = new Set();
   let nextFree = 1;
@@ -919,6 +1288,14 @@ function toStructurizrJson(workspace) {
   }
   const numericId = (id) => elementJsonId.get(id) || id;
 
+  const relationshipsBySource = new Map();
+  for (const r of workspace.model.relationships) {
+    // never emit a relationship whose endpoints are not exported
+    // (ghost references, groups): it would dangle in the JSON
+    if (!elementJsonId.has(r.sourceId) || !elementJsonId.has(r.destinationId)) continue;
+    if (!relationshipsBySource.has(r.sourceId)) relationshipsBySource.set(r.sourceId, []);
+    relationshipsBySource.get(r.sourceId).push(r);
+  }
   const relationshipJson = (r) => {
     const json = {
       id: relJsonId.get(r.id),
@@ -929,8 +1306,8 @@ function toStructurizrJson(workspace) {
     };
     if (r.technology) json.technology = r.technology;
     if (r.interactionStyle) json.interactionStyle = r.interactionStyle;
-    if (r.linkedRelationshipId) {
-      json.linkedRelationshipId = relJsonId.get(r.linkedRelationshipId) || r.linkedRelationshipId;
+    if (r.linkedRelationshipId && relJsonId.has(r.linkedRelationshipId)) {
+      json.linkedRelationshipId = relJsonId.get(r.linkedRelationshipId);
     }
     if (r.url) json.url = r.url;
     const props = { ...(r.properties || {}) };
@@ -944,9 +1321,8 @@ function toStructurizrJson(workspace) {
       id: elementJsonId.get(element.id),
       name: element.name,
       description: element.description || '',
-      tags: element.tags.join(','),
-      relationships: workspace.model.relationships
-        .filter(r => r.sourceId === element.id).map(relationshipJson),
+      tags: (element.tags || ['Element']).join(','),
+      relationships: (relationshipsBySource.get(element.id) || []).map(relationshipJson),
     };
     if (element.technology) json.technology = element.technology;
     if (element.metadata) json.metadata = element.metadata;
@@ -969,25 +1345,171 @@ function toStructurizrJson(workspace) {
     if (element.healthChecks) json.healthChecks = element.healthChecks;
     return json;
   };
-  const byType = (type, parentId) => elements.filter(e =>
-    e.type === type && (parentId === undefined ? !e.parentId : e.parentId === parentId) && !e.environment);
+
+  // ---- placement: every non-group element lands exactly once ----
+  const EXPECTED_PARENTS = {
+    'Person': [null],
+    'Software System': [null],
+    'Custom Element': [null],
+    'Container': ['Software System'],
+    'Component': ['Container'],
+    'Deployment Node': [null, 'Deployment Node'],
+    'Infrastructure Node': ['Deployment Node'],
+    'Container Instance': ['Deployment Node'],
+    'Software System Instance': ['Deployment Node'],
+  };
+  const nearestAncestorOfType = (el, type) => {
+    let cur = el.parentId ? byId.get(el.parentId) : null;
+    const guard = new Set();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      if (cur.type === type) return cur;
+      cur = cur.parentId ? byId.get(cur.parentId) : null;
+    }
+    return null;
+  };
+  for (const e of elements) {
+    if (e.type === 'Group' || e.type === 'Deployment Group') continue;
+    const expected = Object.prototype.hasOwnProperty.call(EXPECTED_PARENTS, e.type)
+      ? EXPECTED_PARENTS[e.type] : null;
+    const parent = e.parentId ? byId.get(e.parentId) : null;
+    const parentType = parent ? parent.type : null;
+    if (!expected || !expected.includes(parentType)) {
+      warnOnce(msg.orphanedElementExport(e.id, e.type));
+    }
+  }
+
+  const containersBySystem = new Map(); // system id -> container elements
+  const componentsByContainer = new Map(); // container id -> components
+  const orphanContainers = [];
+  const orphanComponents = []; // no container ancestor at all
+  const pushTo = (map, key, value) => {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(value);
+  };
+  for (const e of elements) {
+    if (e.type === 'Container') {
+      const system = nearestAncestorOfType(e, 'Software System');
+      if (system) pushTo(containersBySystem, system.id, e);
+      else orphanContainers.push(e);
+    } else if (e.type === 'Component') {
+      const container = nearestAncestorOfType(e, 'Container');
+      if (container) pushTo(componentsByContainer, container.id, e);
+      else orphanComponents.push(e);
+    }
+  }
   const containerJson = (c) => ({
     ...elementToJson(c),
-    components: byType('Component', c.id).map(comp => elementToJson(comp)),
+    components: (componentsByContainer.get(c.id) || [])
+      .map(comp => elementToJson(comp)),
   });
-  const deploymentNodeJson = (node) => {
-    const kids = elements.filter(e => e.parentId === node.id);
-    return {
-      ...elementToJson(node),
-      environment: node.environment,
-      children: kids.filter(k => k.type === 'Deployment Node').map(deploymentNodeJson),
-      infrastructureNodes: kids.filter(k => k.type === 'Infrastructure Node').map(k => elementToJson(k)),
-      containerInstances: kids.filter(k => k.type === 'Container Instance')
-        .map(k => ({ ...elementToJson(k), containerId: numericId(k.instanceOf) })),
-      softwareSystemInstances: kids.filter(k => k.type === 'Software System Instance')
-        .map(k => ({ ...elementToJson(k), softwareSystemId: numericId(k.instanceOf) })),
+  const syntheticSystem = () => ({
+    id: alloc(null),
+    name: 'Orphaned elements',
+    description: 'Elements outside the expected hierarchy, preserved on export',
+    tags: 'Element,Software System',
+    relationships: [],
+    properties: { 'structurizr.dsl.identifier': '__orphaned__' },
+    containers: [],
+  });
+  const systemJson = (s) => ({
+    ...elementToJson(s),
+    containers: (containersBySystem.get(s.id) || []).map(containerJson),
+  });
+  const softwareSystems = elements
+    .filter(e => e.type === 'Software System').map(systemJson);
+  if (orphanContainers.length || orphanComponents.length) {
+    const holder = syntheticSystem();
+    holder.containers = orphanContainers.map(containerJson);
+    if (orphanComponents.length) {
+      holder.containers.push({
+        id: alloc(null),
+        name: 'Orphaned components',
+        description: 'Components outside a container, preserved on export',
+        tags: 'Element,Container',
+        relationships: [],
+        properties: { 'structurizr.dsl.identifier': '__orphaned_components__' },
+        components: orphanComponents.map(comp => elementToJson(comp)),
+      });
+    }
+    softwareSystems.push(holder);
+  }
+
+  // deployment hierarchy, built iteratively (deep nesting must not recurse)
+  const deploymentNodeJsonById = new Map();
+  for (const e of elements) {
+    if (e.type !== 'Deployment Node') continue;
+    deploymentNodeJsonById.set(e.id, {
+      ...elementToJson(e),
+      environment: e.environment,
+      children: [],
+      infrastructureNodes: [],
+      containerInstances: [],
+      softwareSystemInstances: [],
+    });
+  }
+  const deploymentRoots = [];
+  const orphanDeploymentChildren = [];
+  for (const e of elements) {
+    if (e.type === 'Deployment Node') {
+      const parentNode = nearestAncestorOfType(e, 'Deployment Node');
+      if (parentNode && deploymentNodeJsonById.has(parentNode.id)) {
+        deploymentNodeJsonById.get(parentNode.id).children
+          .push(deploymentNodeJsonById.get(e.id));
+      } else {
+        deploymentRoots.push(deploymentNodeJsonById.get(e.id));
+      }
+    } else if (e.type === 'Infrastructure Node' ||
+               e.type === 'Container Instance' ||
+               e.type === 'Software System Instance') {
+      const parentNode = nearestAncestorOfType(e, 'Deployment Node');
+      const json = elementToJson(e);
+      if (e.type === 'Container Instance' && elementJsonId.has(e.instanceOf)) {
+        json.containerId = numericId(e.instanceOf);
+      }
+      if (e.type === 'Software System Instance' && elementJsonId.has(e.instanceOf)) {
+        json.softwareSystemId = numericId(e.instanceOf);
+      }
+      if (parentNode && deploymentNodeJsonById.has(parentNode.id)) {
+        const holder = deploymentNodeJsonById.get(parentNode.id);
+        if (e.type === 'Infrastructure Node') holder.infrastructureNodes.push(json);
+        else if (e.type === 'Container Instance') holder.containerInstances.push(json);
+        else holder.softwareSystemInstances.push(json);
+      } else {
+        orphanDeploymentChildren.push({ type: e.type, json, environment: e.environment });
+      }
+    }
+  }
+  if (orphanDeploymentChildren.length) {
+    const holder = {
+      id: alloc(null),
+      name: 'Orphaned deployment elements',
+      description: 'Deployment elements outside a deployment node, preserved on export',
+      tags: 'Element,Deployment Node',
+      relationships: [],
+      properties: { 'structurizr.dsl.identifier': '__orphaned_deployment__' },
+      environment: orphanDeploymentChildren[0].environment || 'Default',
+      children: [],
+      infrastructureNodes: [],
+      containerInstances: [],
+      softwareSystemInstances: [],
     };
-  };
+    for (const { type, json } of orphanDeploymentChildren) {
+      if (type === 'Infrastructure Node') holder.infrastructureNodes.push(json);
+      else if (type === 'Container Instance') holder.containerInstances.push(json);
+      else holder.softwareSystemInstances.push(json);
+    }
+    deploymentRoots.push(holder);
+  }
+
+  const KNOWN_TYPES = new Set(['Person', 'Software System', 'Container',
+    'Component', 'Custom Element', 'Deployment Node', 'Infrastructure Node',
+    'Container Instance', 'Software System Instance', 'Group',
+    'Deployment Group']);
+  const people = elements.filter(e => e.type === 'Person').map(e => elementToJson(e));
+  const customElements = elements
+    .filter(e => e.type === 'Custom Element' || !KNOWN_TYPES.has(e.type))
+    .map(e => elementToJson(e));
 
   const viewJson = (view, index) => {
     const resolved = view.type === 'image' ? { elements: [], relationships: [] }
@@ -998,17 +1520,21 @@ function toStructurizrJson(workspace) {
       order: view.order !== undefined ? view.order : index + 1,
       title: view.title || '',
       description: view.description || '',
-      elements: resolved.elements.map(e => {
-        const pos = positions[e.id] || {};
-        return {
-          id: elementJsonId.get(e.id),
-          x: pos.x !== undefined ? pos.x : (e.x !== undefined ? e.x : 0),
-          y: pos.y !== undefined ? pos.y : (e.y !== undefined ? e.y : 0),
-        };
-      }),
+      elements: resolved.elements
+        .filter(e => elementJsonId.has(e.id))
+        .map(e => {
+          const pos = positions[e.id] || {};
+          return {
+            id: elementJsonId.get(e.id),
+            x: pos.x !== undefined ? pos.x : (e.x !== undefined ? e.x : 0),
+            y: pos.y !== undefined ? pos.y : (e.y !== undefined ? e.y : 0),
+          };
+        }),
       relationships: view.type === 'dynamic'
-        ? resolved.relationships.map(r => {
-            const relView = { id: relJsonId.get(r.id) || r.id };
+        ? resolved.relationships
+          .filter(r => relJsonId.has(r.id))
+          .map(r => {
+            const relView = { id: relJsonId.get(r.id) };
             if (r.order !== undefined && r.order !== null && r.order !== '') relView.order = String(r.order);
             if (r.description) relView.description = r.description;
             if (r.response) relView.response = true;
@@ -1020,8 +1546,10 @@ function toStructurizrJson(workspace) {
             if (r.properties && Object.keys(r.properties).length) relView.properties = r.properties;
             return relView;
           })
-        : resolved.relationships.map(r => {
-            const relView = { id: relJsonId.get(r.id) || r.id };
+        : resolved.relationships
+          .filter(r => relJsonId.has(r.id))
+          .map(r => {
+            const relView = { id: relJsonId.get(r.id) };
             const stored = (view.relationshipViews || {})[r.id] || {};
             if (stored.description) relView.description = stored.description;
             if (stored.url) relView.url = stored.url;
@@ -1036,16 +1564,18 @@ function toStructurizrJson(workspace) {
           }),
     };
     if (view.autoLayout) {
+      const directionKey = String(view.autoLayout.direction || 'lr').toLowerCase();
       json.automaticLayout = {
         implementation: view.autoLayout.implementation || 'Graphviz',
-        rankDirection: RANK_DIRECTIONS[String(view.autoLayout.direction || 'lr').toLowerCase()] || 'LeftRight',
+        rankDirection: Object.prototype.hasOwnProperty.call(RANK_DIRECTIONS, directionKey)
+          ? RANK_DIRECTIONS[directionKey] : 'LeftRight',
         rankSeparation: view.autoLayout.rankSeparation !== undefined ? view.autoLayout.rankSeparation : 300,
         nodeSeparation: view.autoLayout.nodeSeparation !== undefined ? view.autoLayout.nodeSeparation : 300,
         edgeSeparation: view.autoLayout.edgeSeparation !== undefined ? view.autoLayout.edgeSeparation : 300,
         vertices: view.autoLayout.vertices !== undefined ? view.autoLayout.vertices : true,
       };
     }
-    if (view.scopeId) {
+    if (view.scopeId && elementJsonId.has(view.scopeId)) {
       const scopeField = view.type === 'component' ? 'containerId'
         : (view.type === 'dynamic' || view.type === 'image' || view.type === 'custom') ? 'elementId'
         : 'softwareSystemId';
@@ -1071,14 +1601,16 @@ function toStructurizrJson(workspace) {
         const relIds = Array.isArray(step) ? [] : step.relationships || [];
         return {
           order: (!Array.isArray(step) && step.order) || i + 1,
-          elements: ids.map(id => numericId(id)),
-          relationships: relIds.map(id => relJsonId.get(id) || id),
+          elements: ids.filter(id => elementJsonId.has(id)).map(id => numericId(id)),
+          relationships: relIds.filter(id => relJsonId.has(id))
+            .map(id => relJsonId.get(id)),
         };
       });
     }
     if (view.type === 'filtered') {
       json.baseViewKey = view.baseViewKey;
-      json.mode = view.filterMode === 'include' ? 'Include' : 'Exclude';
+      json.mode = String(view.filterMode || '').toLowerCase() === 'include'
+        ? 'Include' : 'Exclude';
       json.tags = view.filterTags || [];
       // filtered views have no elements/relationships of their own upstream
       delete json.elements;
@@ -1100,8 +1632,8 @@ function toStructurizrJson(workspace) {
   const configuration = {
     ...(workspace.configuration || {}),
     styles: {
-      elements: workspace.styles.elements,
-      relationships: workspace.styles.relationships,
+      elements: (workspace.styles && workspace.styles.elements) || [],
+      relationships: (workspace.styles && workspace.styles.relationships) || [],
     },
     themes: workspace.themes || [],
     branding: workspace.branding || {},
@@ -1119,16 +1651,10 @@ function toStructurizrJson(workspace) {
     properties: workspace.properties || {},
     configuration: workspace.workspaceConfiguration || {},
     model: {
-      people: byType('Person').map(e => elementToJson(e)),
-      softwareSystems: byType('Software System').map(s => ({
-        ...elementToJson(s),
-        containers: byType('Container', s.id).map(containerJson),
-      })),
-      customElements: elements.filter(e => e.type === 'Custom Element' && !e.parentId)
-        .map(e => elementToJson(e)),
-      deploymentNodes: elements
-        .filter(e => e.type === 'Deployment Node' && !e.parentId)
-        .map(deploymentNodeJson),
+      people,
+      softwareSystems,
+      customElements,
+      deploymentNodes: deploymentRoots,
       properties: (workspace.model && workspace.model.properties) || {},
     },
     documentation: workspace.documentation || undefined,
