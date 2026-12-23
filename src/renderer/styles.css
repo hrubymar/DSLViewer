@@ -222,3 +222,29 @@ button.tree-dir {
 }
 #diagram .node { cursor: grab; }
 #diagram .node:hover { filter: brightness(1.06); }
+
+/* --------------------------------------- gutter, folding, diagnostics */
+.editor-wrap { position: relative; }
+#gutter {
+  padding: 12px 4px 12px 8px; overflow: hidden; user-select: none;
+  font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace;
+  color: #55647a; min-width: 64px; text-align: right;
+}
+body[data-theme="light"] #gutter { color: #9aa9bc; }
+.gutter-row { height: 20.25px; display: flex; justify-content: flex-end; gap: 3px; align-items: center; }
+.gutter-marker { width: 12px; font-size: 10px; cursor: pointer; }
+.gutter-marker.error { color: #ff5a5a; }
+.gutter-marker.warning { color: #e6b85e; }
+.gutter-fold { width: 14px; cursor: pointer; opacity: .8; text-align: center; }
+.gutter-fold:hover { opacity: 1; color: #5ea9e6; }
+.gutter-num { min-width: 26px; }
+#line-bubble {
+  position: absolute; z-index: 40; max-width: 420px;
+  background: #232f42; color: #e8ecf3; border: 1px solid #e6b85e;
+  border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.45;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); pointer-events: none;
+}
+#line-bubble .error { color: #ffb3b3; }
+#line-bubble .warning { color: #f2d492; }
+#highlight .line-error { background: rgba(255,70,70,.18); display: inline-block; width: 100%; }
+#highlight .line-warning { background: rgba(230,184,94,.16); display: inline-block; width: 100%; }

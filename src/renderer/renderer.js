@@ -48,7 +48,15 @@ function highlightDsl(source) {
 }
 function updateHighlight() {
   const highlight = $('highlight');
-  highlight.innerHTML = highlightDsl(editor.value) + '\n';
+  const visible = visibleLines();
+  const highlighted = highlightDsl(editor.value).split('\n');
+  highlight.innerHTML = highlighted.map((html, i) => {
+    const orig = visible[i] ? visible[i].orig : i + 1;
+    const diags = lineDiagnostics.get(orig) || [];
+    const cls = diags.some(d => d.severity === 'error') ? 'line-error'
+      : diags.length ? 'line-warning' : '';
+    return cls ? `<span class="${cls}">${html || ' '}</span>` : html;
+  }).join('\n') + '\n';
   highlight.scrollTop = editor.scrollTop;
   highlight.scrollLeft = editor.scrollLeft;
 }
@@ -125,13 +133,157 @@ function openDocs() {
   $('docs-overlay').hidden = false;
 }
 
+// ------------------------------------------- editor folding + diagnostics
+let fullSource = '';
+let foldedStarts = new Set();
+let lineDiagnostics = new Map(); // origLine -> [{severity, message}]
+
+function computeFoldRanges(source) {
+  const ranges = new Map(); // startLine(1-based) -> endLine
+  const stack = [];
+  const lines = source.split('\n');
+  lines.forEach((raw, index) => {
+    const line = raw.replace(/"[^"]*"/g, '""').replace(/\/\/.*$/, '');
+    for (const ch of line) {
+      if (ch === '{') stack.push(index + 1);
+      else if (ch === '}' && stack.length) {
+        const start = stack.pop();
+        if (index + 1 > start) ranges.set(start, index + 1);
+      }
+    }
+  });
+  return ranges;
+}
+function visibleLines() {
+  const lines = fullSource.split('\n');
+  const ranges = computeFoldRanges(fullSource);
+  const out = [];
+  let skipUntil = 0;
+  lines.forEach((text, index) => {
+    const orig = index + 1;
+    if (orig <= skipUntil) return;
+    const end = ranges.get(orig);
+    const folded = end && foldedStarts.has(orig);
+    out.push({
+      orig,
+      text: folded ? `${text} … (${end - orig} řádků) }` : text,
+      foldEnd: end || null,
+      folded: !!folded,
+    });
+    if (folded) skipUntil = end;
+  });
+  return out;
+}
+function renderEditorDisplay() {
+  const visible = visibleLines();
+  editor.value = visible.map(v => v.text).join('\n');
+  renderGutter(visible);
+  updateHighlight();
+}
+function setEditorSource(content) {
+  fullSource = content;
+  foldedStarts = new Set();
+  renderEditorDisplay();
+}
+function getEditorSource() {
+  // reconstruct full source from possibly folded display text
+  const visible = visibleLines();
+  const edited = editor.value.split('\n');
+  const fullLines = fullSource.split('\n');
+  const ranges = computeFoldRanges(fullSource);
+  if (edited.length === visible.length) {
+    visible.forEach((v, i) => {
+      let text = edited[i];
+      if (v.folded) text = text.replace(/\s*… \(\d+ řádků\) \}\s*$/, '');
+      fullLines[v.orig - 1] = text;
+    });
+    fullSource = fullLines.join('\n');
+  } else if (!foldedStarts.size) {
+    fullSource = editor.value;
+  } else {
+    // lines added/removed while folded: unfold to stay safe, keep text
+    // around placeholders by expanding them back
+    const out = [];
+    let foldIndex = 0;
+    const foldedList = visible.filter(v => v.folded);
+    for (const line of edited) {
+      const placeholder = line.match(/^(.*?)\s*… \(\d+ řádků\) \}\s*$/);
+      if (placeholder && foldIndex < foldedList.length) {
+        const v = foldedList[foldIndex++];
+        out.push(placeholder[1]);
+        for (let o = v.orig + 1; o <= v.foldEnd; o++) out.push(fullLines[o - 1]);
+      } else {
+        out.push(line);
+      }
+    }
+    fullSource = out.join('\n');
+    foldedStarts = new Set();
+    renderEditorDisplay();
+  }
+  return fullSource;
+}
+function renderGutter(visible) {
+  const gutter = $('gutter');
+  gutter.innerHTML = (visible || visibleLines()).map(v => {
+    const diags = lineDiagnostics.get(v.orig) || [];
+    const severity = diags.some(d => d.severity === 'error') ? 'error'
+      : diags.length ? 'warning' : '';
+    return `<div class="gutter-row" data-line="${v.orig}">
+      <span class="gutter-marker ${severity}" data-line="${v.orig}">${severity ? '●' : ''}</span>
+      <span class="gutter-fold" data-fold="${v.orig}">${v.foldEnd ? (v.folded ? '▸' : '▾') : ''}</span>
+      <span class="gutter-num">${v.orig}</span>
+    </div>`;
+  }).join('');
+  gutter.scrollTop = editor.scrollTop;
+  gutter.querySelectorAll('[data-fold]').forEach(el => {
+    el.addEventListener('click', () => {
+      const line = Number(el.dataset.fold);
+      getEditorSource();
+      if (foldedStarts.has(line)) foldedStarts.delete(line);
+      else foldedStarts.add(line);
+      renderEditorDisplay();
+    });
+  });
+  gutter.querySelectorAll('.gutter-marker').forEach(el => {
+    const show = () => showLineBubble(Number(el.dataset.line), el);
+    el.addEventListener('mouseenter', show);
+    el.addEventListener('click', show);
+    el.addEventListener('mouseleave', () => { $('line-bubble').hidden = true; });
+  });
+}
+function showLineBubble(line, anchor) {
+  const diags = lineDiagnostics.get(line) || [];
+  if (!diags.length) return;
+  const bubble = $('line-bubble');
+  bubble.innerHTML = diags.map(d =>
+    `<div class="${d.severity}"><strong>${d.severity === 'error' ? 'Chyba' : 'Varování'} (řádek ${line}):</strong> ${escapeHtml(d.message)}</div>`).join('');
+  const rect = anchor.getBoundingClientRect();
+  const wrap = document.querySelector('.editor-wrap').getBoundingClientRect();
+  bubble.style.left = `${rect.right - wrap.left + 8}px`;
+  bubble.style.top = `${rect.top - wrap.top}px`;
+  bubble.hidden = false;
+}
+function setLineDiagnostics(warnings, errorText) {
+  lineDiagnostics = new Map();
+  for (const w of warnings || []) {
+    if (!lineDiagnostics.has(w.line)) lineDiagnostics.set(w.line, []);
+    lineDiagnostics.get(w.line).push({ severity: 'warning', message: w.message });
+  }
+  if (errorText) {
+    const m = String(errorText).match(/řádek\s+(\d+)|line\s+(\d+)/i);
+    const line = m ? Number(m[1] || m[2]) : 1;
+    if (!lineDiagnostics.has(line)) lineDiagnostics.set(line, []);
+    lineDiagnostics.get(line).push({ severity: 'error', message: String(errorText) });
+  }
+  renderGutter();
+  updateHighlight();
+}
+
 function updateLineNumbers() {
-  const count = editor.value.split('\n').length;
-  $('line-numbers').textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n');
-  $('line-numbers').scrollTop = editor.scrollTop;
+  renderGutter();
 }
 editor.addEventListener('scroll', () => {
-  $('line-numbers').scrollTop = editor.scrollTop;
+  $('gutter').scrollTop = editor.scrollTop;
   updateHighlight();
 });
 editor.addEventListener('keydown', (e) => {
@@ -148,14 +300,16 @@ editor.addEventListener('keydown', (e) => {
 async function parse() {
   updateLineNumbers();
   updateHighlight();
-  const { ok, result, error } = await window.api.parse(editor.value, currentFile, manualLayoutsForCurrentFile());
+  const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile());
   const problems = $('problems');
   if (!ok) {
+    setLineDiagnostics([], error);
     setStatus(`<span class="err">Chyba parsování: ${escapeHtml(error)}</span>`);
     problems.style.display = 'block';
     problems.innerHTML = `<div class="error">${escapeHtml(error)}</div>`;
     return;
   }
+  setLineDiagnostics(result.warnings, null);
   currentViews = result.views;
   currentDocumentation = result.documentation;
   const select = $('view-select');
@@ -182,7 +336,7 @@ async function parse() {
   setStatus(`${escapeHtml(result.name)} — ${result.stats.elements} prvků, ` +
     `${result.stats.relationships} vztahů, ${result.stats.views} pohledů` +
     (items.length ? `, ${items.length} nálezů` : ''));
-  localStorage.setItem('draft', editor.value);
+  localStorage.setItem('draft', getEditorSource());
 }
 
 function showView() {
@@ -190,6 +344,7 @@ function showView() {
   $('diagram-title').textContent = view ? view.title : 'Diagram (žádný pohled)';
   $('diagram').innerHTML = view ? view.svg : '<p style="color:#556;padding:20px">Přidej do DSL sekci views.</p>';
   applyZoom();
+  applySelection();
 }
 function applyZoom() {
   $('diagram').style.transform = `scale(${zoom})`;
@@ -221,7 +376,7 @@ async function open() {
   const file = await window.api.openFile();
   if (!file) return;
   currentFile = file.filePath;
-  editor.value = file.content;
+  setEditorSource(file.content);
   $('file-name').textContent = currentFile;
   setDirty(false);
   rememberRecent(currentFile);
@@ -230,7 +385,7 @@ async function open() {
   zoomFit();
 }
 async function save(as) {
-  const target = await window.api.saveFile(as ? null : currentFile, editor.value);
+  const target = await window.api.saveFile(as ? null : currentFile, getEditorSource());
   if (target) {
     currentFile = target;
     $('file-name').textContent = target;
@@ -247,7 +402,7 @@ $('example-select').addEventListener('change', async (e) => {
   const example = await window.api.loadExample(e.target.value);
   currentFile = null;
   window.api.watchFile(null);
-  editor.value = example.content;
+  setEditorSource(example.content);
   $('file-name').textContent = `${e.target.value}.dsl (příklad)`;
   e.target.value = '';
   setDirty(false);
@@ -280,7 +435,7 @@ async function doExport(format) {
   if (!format) return;
   try {
     if (format === 'png') { await exportPng(); return; }
-    const saved = await window.api.exportDiagram(format, editor.value, currentFile, currentViewKey);
+    const saved = await window.api.exportDiagram(format, getEditorSource(), currentFile, currentViewKey);
     if (saved) setStatus(`Exportováno: ${escapeHtml(saved)}`);
   } catch (e) {
     setStatus(`<span class="err">Export selhal: ${escapeHtml(e.message)}</span>`);
@@ -381,7 +536,7 @@ async function openFolderFile(filePath, viewKey) {
     currentFile = file.filePath;
     rememberRecent(currentFile);
     window.api.watchFile(currentFile);
-    editor.value = file.content;
+    setEditorSource(file.content);
     $('file-name').textContent = file.filePath;
     setDirty(false);
     if (viewKey) currentViewKey = viewKey;
@@ -492,6 +647,57 @@ $('btn-reset-layout').addEventListener('click', async () => {
   });
 })();
 
+// --------------------------------- selection: highlight connected parts
+let selectedElementId = null;
+function applySelection() {
+  const diagram = $('diagram');
+  const nodes = diagram.querySelectorAll('.node');
+  const edges = diagram.querySelectorAll('.edge');
+  const labels = diagram.querySelectorAll('.edge-label');
+  if (!selectedElementId) {
+    nodes.forEach(n => n.classList.remove('dim', 'selected', 'connected'));
+    edges.forEach(e => e.classList.remove('dim', 'highlight'));
+    labels.forEach(l => l.classList.remove('dim'));
+    return;
+  }
+  const connected = new Set([selectedElementId]);
+  edges.forEach(e => {
+    const hit = e.dataset.source === selectedElementId ||
+      e.dataset.destination === selectedElementId;
+    e.classList.toggle('highlight', hit);
+    e.classList.toggle('dim', !hit);
+    if (hit) { connected.add(e.dataset.source); connected.add(e.dataset.destination); }
+  });
+  labels.forEach(l => {
+    const hit = l.dataset.source === selectedElementId ||
+      l.dataset.destination === selectedElementId;
+    l.classList.toggle('dim', !hit);
+  });
+  nodes.forEach(n => {
+    n.classList.toggle('selected', n.dataset.id === selectedElementId);
+    n.classList.toggle('connected', n.dataset.id !== selectedElementId && connected.has(n.dataset.id));
+    n.classList.toggle('dim', !connected.has(n.dataset.id));
+  });
+}
+(() => {
+  let downAt = null;
+  $('diagram').addEventListener('mousedown', (e) => {
+    downAt = { x: e.clientX, y: e.clientY };
+  });
+  $('diagram').addEventListener('click', (e) => {
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
+    const node = e.target.closest('.node');
+    selectedElementId = node
+      ? (selectedElementId === node.dataset.id ? null : node.dataset.id)
+      : null;
+    applySelection();
+    if (selectedElementId) {
+      const count = $('diagram').querySelectorAll('.edge.highlight').length;
+      setStatus(`Vybrán prvek ${escapeHtml(selectedElementId)} — zvýrazněno ${count} spojnic a navázaných prvků. Kliknutím mimo výběr zrušíš.`);
+    }
+  });
+})();
+
 // pan by dragging + ctrl/wheel zoom directly in the diagram
 (() => {
   const viewport = $('diagram-viewport');
@@ -526,7 +732,7 @@ $('recent-select').addEventListener('change', async (e) => {
   try {
     const file = await window.api.readFilePath(filePath);
     currentFile = file.filePath;
-    editor.value = file.content;
+    setEditorSource(file.content);
     $('file-name').textContent = currentFile;
     setDirty(false);
     rememberRecent(currentFile);
@@ -541,12 +747,12 @@ renderRecent();
 
 // auto-reload when the file changes on disk (phase 5)
 window.api.onFileChanged(async ({ filePath, content }) => {
-  if (filePath !== currentFile || content === editor.value) return;
+  if (filePath !== currentFile || content === getEditorSource()) return;
   if (isDirty) {
     setStatus('Soubor se změnil na disku, ale máš neuložené úpravy — auto-reload přeskočen.');
     return;
   }
-  editor.value = content;
+  setEditorSource(content);
   await parse();
   setStatus(`Auto-reload: ${escapeHtml(filePath)}`);
 });
@@ -700,11 +906,11 @@ function escapeHtml(s) {
   } catch {}
   const draft = localStorage.getItem('draft');
   if (draft) {
-    editor.value = draft;
+    setEditorSource(draft);
     $('file-name').textContent = 'workspace.dsl (rozpracováno)';
   } else {
     const example = await window.api.loadExample('big-bank');
-    editor.value = example.content;
+    setEditorSource(example.content);
     $('file-name').textContent = 'big-bank.dsl (příklad)';
   }
   await parse();

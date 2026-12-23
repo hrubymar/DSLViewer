@@ -180,6 +180,26 @@ function wrap(text, maxChars) {
   return lines.slice(0, 4);
 }
 
+const TYPE_ICONS = {
+  'Person': '<circle cx="0" cy="-5" r="4"/><path d="M-6 8 Q0 1 6 8"/>',
+  'Software System': '<rect x="-8" y="-7" width="16" height="14" rx="2"/><path d="M-8 -2 H8 M-4 3 h8"/>',
+  'Container': '<rect x="-8" y="-7" width="16" height="14" rx="2"/><path d="M-8 -2 H8"/>',
+  'Component': '<rect x="-7" y="-7" width="14" height="14" rx="2"/><path d="M-7 0 H7 M0 -7 V7"/>',
+  'Deployment Node': '<rect x="-8" y="-6" width="16" height="12" rx="2"/><circle cx="-4" cy="0" r="1.4" fill="currentColor"/><path d="M0 0 h5"/>',
+  'Infrastructure Node': '<circle cx="0" cy="0" r="3"/><path d="M0 -8 V-3 M0 3 V8 M-8 0 H-3 M3 0 H8"/>',
+  'Container Instance': '<rect x="-8" y="-7" width="16" height="14" rx="2"/><path d="M-8 -2 H8 M-3 6 l3-4 3 4"/>',
+  'Software System Instance': '<rect x="-8" y="-7" width="16" height="14" rx="2"/><path d="M-8 -2 H8 M-4 3 h8"/>',
+  'Custom Element': '<path d="M0 -8 L7 0 L0 8 L-7 0 Z"/>',
+};
+function iconSvg(element, x, y, color) {
+  const paths = TYPE_ICONS[element.type] || TYPE_ICONS['Custom Element'];
+  const database = element.tags.includes('Database');
+  const body = database
+    ? '<ellipse cx="0" cy="-5" rx="7" ry="3"/><path d="M-7 -5 V5 A7 3 0 0 0 7 5 V-5 M-7 0 A7 3 0 0 0 7 0"/>'
+    : paths;
+  return `<g class="node-icon" transform="translate(${x} ${y})" fill="none" stroke="${color}" stroke-width="1.6" color="${color}">${body}</g>`;
+}
+
 function nodeSvg(workspace, element, pos) {
   const st = styleFor(workspace, element);
   const { x, y } = pos;
@@ -208,7 +228,7 @@ function nodeSvg(workspace, element, pos) {
   texts.push(`<text x="${cx}" y="${ty + 2}" class="node-type" fill="${st.color}">${esc(typeLabel)}</text>`);
   ty += 22;
   for (const line of descLines) { texts.push(`<text x="${cx}" y="${ty}" class="node-desc" fill="${st.color}">${esc(line)}</text>`); ty += 15; }
-  return `<g class="node" data-id="${esc(element.id)}" data-x="${x}" data-y="${y}">${shape}${texts.join('')}</g>`;
+  return `<g class="node" data-id="${esc(element.id)}" data-x="${x}" data-y="${y}">${shape}${iconSvg(element, x + 22, y + 22, st.color)}${texts.join('')}</g>`;
 }
 
 function renderSvg(workspace, view, resolved, manualPositions) {
@@ -238,6 +258,11 @@ function renderSvg(workspace, view, resolved, manualPositions) {
     .rel-tech{font-size:10.5px;text-anchor:middle;fill:#666}
     .view-title{font-size:20px;font-weight:700;fill:#222}
     .boundary-label{font-size:13px;font-weight:600;fill:#444}
+    .node{filter:drop-shadow(0 3px 5px rgba(20,35,60,.25))}
+    .node.dim,.edge.dim,.edge-label.dim{opacity:.15}
+    .node.selected{filter:drop-shadow(0 0 0 #e67e22) drop-shadow(0 4px 10px rgba(230,126,34,.55))}
+    .node.connected{filter:drop-shadow(0 4px 9px rgba(17,104,189,.5))}
+    .edge.highlight{stroke:#e67e22 !important;stroke-width:3.5 !important}
   </style>`);
   parts.push(`<rect x="0" y="0" width="${width}" height="${height}" fill="#ffffff"/>`);
   parts.push(`<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#707070"/></marker></defs>`);
@@ -280,7 +305,7 @@ function renderSvg(workspace, view, resolved, manualPositions) {
       points = [trim(first, second, trimS), ...points.slice(1, -1), trim(last, prev, trimD)];
     }
     const pointsAttr = points.map(p => `${Math.round(p.x)},${Math.round(p.y)}`).join(' ');
-    parts.push(`<polyline points="${pointsAttr}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
+    parts.push(`<polyline class="edge" data-id="${esc(rel.id)}" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}" points="${pointsAttr}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
     // label at the middle of the routed path
     let total = 0;
     const segments = [];
@@ -304,13 +329,14 @@ function renderSvg(workspace, view, resolved, manualPositions) {
       const lines = wrap(label, 30);
       const wLabel = Math.max(...lines.map(l => l.length)) * 6.4 + 12;
       const hLabel = lines.length * 14 + (rel.technology ? 24 : 8);
-      labelParts.push(`<rect x="${mx - wLabel / 2}" y="${my - hLabel / 2}" width="${wLabel}" height="${hLabel}" rx="4" fill="#ffffff" opacity="0.88"/>`);
+      labelParts.push(`<g class="edge-label" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}"><rect x="${mx - wLabel / 2}" y="${my - hLabel / 2}" width="${wLabel}" height="${hLabel}" rx="4" fill="#ffffff" opacity="0.88"/>`);
       lines.forEach((line, i) => {
         labelParts.push(`<text x="${mx}" y="${my - hLabel / 2 + 15 + i * 14}" class="rel-label">${esc(line)}</text>`);
       });
       if (rel.technology) {
         labelParts.push(`<text x="${mx}" y="${my + hLabel / 2 - 5}" class="rel-tech">[${esc(rel.technology)}]</text>`);
       }
+      labelParts.push('</g>');
     }
   }
   for (const e of resolved.elements) {

@@ -100,6 +100,12 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   napodobující Graphviz `dot`, který používá originál — minimalizace
   křížení hran, dummy uzly a polyline routing, respektuje
   `autoLayout` směr i rank/node separation z DSL.
+- **Grafika a editor** (0.9.0): ikony podle typu prvku (osoba, systém,
+  kontejner, komponenta, databáze, deployment…), stíny; kliknutí na
+  prvek v grafu zvýrazní navázané prvky a spojnice a ostatní ztlumí.
+  Chyby a varování z parsování označují řádky v editoru (tečka v liště
+  + podbarvení řádku), najetí ukáže bublinu s textem. Sekce podle
+  složených závorek jdou sbalovat šipkami v liště editoru.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor
