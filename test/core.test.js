@@ -293,3 +293,42 @@ test('autolayout: barycenter ordering removes crossings, dummy routing', () => {
      { id: '2', sourceId: 'b', destinationId: 'a' }], {});
   assert.ok(Number.isFinite(cyclic.positions.get('a').y));
 });
+
+test('phase 7: API client signs requests with HMAC', async () => {
+  const { WorkspaceApi } = require('../src/core/api');
+  let seen = null;
+  const api = new WorkspaceApi({ workspaceId: 1, apiKey: 'key', apiSecret: 'secret',
+    fetchImpl: async (url, opts) => { seen = { url, opts };
+      return { ok: true, text: async () => '{"name":"W"}' }; } });
+  const ws = await api.getWorkspace();
+  assert.equal(ws.name, 'W');
+  assert.match(seen.opts.headers['X-Authorization'], /^key:[0-9a-f]{64}$/);
+  assert.ok(seen.opts.headers.Nonce);
+});
+
+test('phase 8: static site export writes index and view pages', () => {
+  const { exportStaticSite } = require('../src/core/staticsite');
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-site-'));
+  const ws = parseDsl('workspace "T" { model { a = softwareSystem "A" } views { systemLandscape { include * } } }');
+  const written = exportStaticSite(ws, dir);
+  assert.ok(written.includes('index.html'));
+  assert.ok(fs.readFileSync(path.join(dir, written[1]), 'utf8').includes('<svg'));
+});
+
+test('phase 8: built-in theme styles apply by tag', () => {
+  const { themeStyles } = require('../src/core/themes');
+  assert.ok(themeStyles('amazon-web-services').some(s => s.tag.includes('Lambda')));
+  assert.deepEqual(themeStyles('unknown-theme'), []);
+});
+
+test('phase 9: component finder scans TS imports', () => {
+  const { findComponents } = require('../src/core/components');
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-comp-'));
+  fs.writeFileSync(path.join(dir, 'a.ts'), 'import { B } from "./b";\nexport class A {}\n');
+  fs.writeFileSync(path.join(dir, 'b.ts'), 'export class B {}\n');
+  const found = findComponents(dir);
+  assert.equal(found.components.length, 2);
+  assert.deepEqual(found.relationships.map(r => `${r.source}->${r.destination}`), ['a->b']);
+});

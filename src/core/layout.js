@@ -2,6 +2,7 @@
 /** Simple layered layout + SVG rendering for a resolved view. */
 
 const { layeredLayout } = require('./autolayout');
+const { themeStyles } = require('./themes');
 
 const NODE_W = 260;
 const NODE_H = 130;
@@ -25,7 +26,9 @@ function styleFor(workspace, element) {
   let color = element.type.includes('Deployment') || element.type === 'Infrastructure Node' ? '#000000' : '#ffffff';
   let shape = element.type === 'Person' ? 'Person' : 'RoundedBox';
   let width = NODE_W, height = NODE_H, fontSize = 15, border = null, stroke = null;
-  for (const style of workspace.styles.elements) {
+  const themeElementStyles = (workspace.views && workspace.themes)
+    ? workspace.themes.flatMap(t => themeStyles(t)) : [];
+  for (const style of [...themeElementStyles, ...workspace.styles.elements]) {
     if (!element.tags.includes(style.tag)) continue;
     if (style.background) background = style.background;
     if (style.color) color = style.color;

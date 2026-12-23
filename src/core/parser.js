@@ -257,6 +257,40 @@ class Parser {
       }
       return;
     }
+    if (d.value === '!components') {
+      const arg = this.peek().line === d.line ? this.next() : null;
+      if (this.peek().type === '{') this.skipBlock();
+      const parent = this.parentStack[this.parentStack.length - 1] || null;
+      if (!arg || !parent) { this.warn(d.line, '!components očekává adresář uvnitř kontejneru'); return; }
+      if (typeof this.options.componentsResolver !== 'function') {
+        this.warn(d.line, `!components ${arg.value} nelze načíst (chybí resolver)`); return;
+      }
+      try {
+        const found = this.options.componentsResolver(arg.value, d.baseDir);
+        const idMap = new Map();
+        for (const c of found.components) {
+          const el = {
+            id: this.scopedId(c.id, parent), numericId: this.nextNumericId++,
+            type: 'Component', name: c.name, description: c.file || '',
+            technology: c.technology || '', tags: ['Element', 'Component'],
+            parentId: parent.id, group: parent.group || null,
+            environment: parent.environment || null, instanceOf: null,
+            url: '', properties: {}, perspectives: [], line: d.line,
+          };
+          this.registerElement(el);
+          idMap.set(c.id, el.id);
+        }
+        for (const r of found.relationships) {
+          if (!idMap.has(r.source) || !idMap.has(r.destination)) continue;
+          this.workspace.model.relationships.push({
+            id: String(this.nextRelationshipId++),
+            sourceId: idMap.get(r.source), destinationId: idMap.get(r.destination),
+            description: r.description || 'Uses', technology: '', tags: ['Relationship'], line: d.line,
+          });
+        }
+      } catch (e) { this.warn(d.line, `!components ${arg.value}: ${e.message}`); }
+      return;
+    }
     if (d.value === '!elements') { this.parseBulkElements(d); return; }
     if (d.value === '!element') {
       const ref = this.next().value;

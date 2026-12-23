@@ -578,5 +578,21 @@ Nejdřív tedy golden testy nad fixture, teprve potom UI.
   cestou, dummy uzly pro dlouhé hrany, barycentrická minimalizace
   křížení s výběrem nejlepšího pořadí, přiřazení souřadnic podle
   rank/node separation z DSL a polyline routing hran přes dummy vrcholy.
-- Další kroky podle roadmapy: fáze 7 (CLI + API klient + MCP), 8
-  (PNG/SVG/statický export, témata).
+- **0.9.0–0.10.1**: ikony prvků, zvýraznění provázaných komponent při
+  výběru v grafu, označení řádků s chybami/varováními s bublinou,
+  sbalování sekcí podle složených závorek; ribbon, VS Code activity bar
+  a resizable boční panel, ovládání zobrazení ukotvené vpravo dole;
+  oprava zamrzání u velkých workspace (render jen aktuálního pohledu).
+- **0.11.0 — fáze 7–10**:
+  - Fáze 7: CLI `push`/`pull`/`lock`/`unlock` (Workspace API, HMAC),
+    `merge` layoutu, MCP server (stdio, 5 nástrojů).
+  - Fáze 8: statický export webu (index + stránky pohledů s inline SVG
+    + dokumentace), vestavěná témata (default/AWS/Azure/GCP/Kubernetes)
+    aplikovaná podle tagů; ikonový balíček originálu (5 509 ikon) není
+    přibalen.
+  - Fáze 9: component finder pro TS/JS (`src/core/components.js`),
+    `!components <adresář>` v DSL a CLI `components`.
+  - Fáze 10: asociace `.dsl`, kategorie balení; podpis/notarizace čeká
+    na certifikáty vlastníka.
+- Roadmapa fází 1–10 je tímto projitá; zbývající rozdíly viz
+  `docs/PARITY.md` (!script/!plugin, přesný layout Graphvizu, server).

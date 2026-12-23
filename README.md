@@ -111,6 +111,18 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   bar s ikonami, nastavitelná šířka tažením, strom s hover/active
   zvýrazněním) a ovládání zobrazení pevně ukotvené vpravo dole
   v diagramu, takže při scrollování nemizí.
+- **Fáze 7–10** (0.11.0): CLI `push`/`pull`/`lock`/`unlock` proti
+  Structurizr Workspace API (HMAC podpis, klíče přes `-id/-key/-secret`
+  nebo env `STRUCTURIZR_*`), CLI `merge` (sloučení layoutu z JSON),
+  MCP server `bin/mcp.js` (stdio; nástroje validate/inspect/list_views/
+  export_view/find_components), statický export webu
+  (`export -format staticsite -output adresář`), vestavěná témata
+  (default, AWS, Azure, GCP, Kubernetes — styly podle tagů, bez
+  ikonového balíčku originálu), component finder pro TS/JS
+  (`!components <adresář>` uvnitř kontejneru, CLI `components <adresář>`)
+  a asociace souborů `.dsl` v balení. Podpis/notarizace vyžaduje
+  certifikáty vlastníka (Windows Authenticode / Apple Developer ID),
+  bez nich se instalátory vydávají nepodepsané.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor
