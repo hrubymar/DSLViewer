@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 const editor = $('editor');
 let currentFile = null;
 let currentExampleName = null;
+let currentExamplePath = null;
 let selectedElementId = null;
 let selectedRelationshipId = null;
 let lastSavedContent = null; // content as last read from / written to disk
@@ -81,6 +82,7 @@ function resetPanelSelection() {
 async function adoptFile(filePath, content, viewKey) {
   currentFile = filePath;
   currentExampleName = null;
+  currentExamplePath = null;
   resetPanelSelection();
   hideWelcome();
   setEditorSource(content);
@@ -634,7 +636,7 @@ async function parseOnce() {
   renderGutter();
   updateHighlight();
   const source = getEditorSource();
-  const { ok, result, error, scanned } = await window.api.parse(source, currentFile, manualLayoutsForCurrentFile(), currentViewKey, currentLang);
+  const { ok, result, error, scanned } = await window.api.parse(source, currentFile || currentExamplePath, manualLayoutsForCurrentFile(), currentViewKey, currentLang);
   if (seq !== parseSeq) return; // a newer parse superseded this one
   if (!ok) {
     setLineDiagnostics([], error);
@@ -784,6 +786,7 @@ async function save(as) {
   if (target) {
     currentFile = target;
     currentExampleName = null;
+    currentExamplePath = null;
     $('file-name').textContent = target;
     lastSavedContent = snapshot;
     baseContentHash = hashContent(snapshot);
@@ -802,6 +805,7 @@ async function loadExample(name) {
   const example = await window.api.loadExample(name);
   currentFile = null;
   currentExampleName = name;
+  currentExamplePath = example.filePath || null;
   resetPanelSelection();
   window.api.watchFile(null);
   hideWelcome();
@@ -2449,6 +2453,9 @@ function escapeHtml(s) {
   if (draft && draft.content) {
     currentFile = draft.filePath || null;
     currentExampleName = draft.exampleName || null;
+    if (currentExampleName && !currentFile) {
+      try { currentExamplePath = (await window.api.loadExample(currentExampleName)).filePath; } catch {}
+    }
     resetPanelSelection();
     setEditorSource(draft.content);
     $('file-name').textContent = currentFile ||

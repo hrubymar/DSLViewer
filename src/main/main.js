@@ -590,7 +590,7 @@ ipcMain.handle('open-dropped', (_event, filePath) => {
 ipcMain.handle('load-example', (_event, name) => {
   if (!['getting-started', 'big-bank'].includes(name)) throw new Error(mt('unknownExample', { name }));
   const file = path.join(__dirname, '..', '..', 'examples', `${name}.dsl`);
-  return { filePath: null, content: fs.readFileSync(file, 'utf8') };
+  return { filePath: file, content: fs.readFileSync(file, 'utf8') };
 });
 
 // ------------------------------------------------------------- updates
