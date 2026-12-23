@@ -842,25 +842,78 @@ function autoIndentEnter() {
   updateCursorStatus();
 }
 
+function problemLabels() {
+  return {
+    errorWord: t('errorWord'), warningWord: t('warningWord'),
+    infoWord: t('infoWord'), lineLabel: t('lineLabel', { line: '{line}' }),
+    typeLabel: t('typeLabel', { type: '{type}' }),
+  };
+}
+function problemText(item) {
+  return window.ProblemsCore.formatProblemText(item, problemLabels());
+}
+async function copyProblem(item) {
+  try {
+    await navigator.clipboard.writeText(problemText(item));
+    setStatus(escapeHtml(t('problemCopied')));
+  } catch {
+    setStatus(`<span class="err">${escapeHtml(t('problemCopyFailed'))}</span>`);
+  }
+}
+let problemsCsvExportInFlight = false;
+async function exportProblemsCsv() {
+  if (problemsCsvExportInFlight) return;
+  if (!problemsItems.length) {
+    setStatus(escapeHtml(t('noProblemsToExport')));
+    return;
+  }
+  problemsCsvExportInFlight = true;
+  $('problems-export-csv').disabled = true;
+  try {
+    const items = problemsItems.map(i => ({
+      severity: i.severity, line: i.line || null,
+      type: i.type || null, message: i.message,
+    }));
+    const file = currentFile || currentExamplePath ||
+      (currentExampleName ? `${currentExampleName}.dsl` : '');
+    const target = await window.api.exportProblemsCsv(items, file);
+    if (target) {
+      setStatus(escapeHtml(t('problemsExported',
+        { count: items.length, path: target })));
+    } // canceled dialog: no status, nothing written
+  } catch (err) {
+    setStatus(`<span class="err">${escapeHtml(
+      t('problemsExportFailed', { error: err.message }))}</span>`);
+  } finally {
+    problemsCsvExportInFlight = false;
+    $('problems-export-csv').disabled = !problemsItems.length;
+  }
+}
 function renderProblems() {
   const errors = problemsItems.filter(i => i.severity === 'error').length;
   const warnings = problemsItems.filter(i => i.severity === 'warning').length;
   const panel = $('problems');
   panel.hidden = !problemsItems.length;
   $('problems-count').textContent = problemsItems.length ? `(${problemsItems.length})` : '';
+  $('problems-export-csv').disabled =
+    !problemsItems.length || problemsCsvExportInFlight;
   const statusBtn = $('status-problems');
   statusBtn.hidden = !(errors + warnings);
   statusBtn.innerHTML =
     (errors ? `<span class="err-count">● ${errors}</span> ` : '') +
     (warnings ? `<span class="warn-count">▲ ${warnings}</span>` : '');
   if (panel.classList.contains('collapsed')) return; // counts only
-  const shown = problemsItems.filter(i =>
-    problemsFilter === 'all' || i.severity === problemsFilter);
-  $('problems-list').innerHTML = shown.map(i => {
-    const label = `[${i.severity === 'error' ? t('errorWord') : t('warningWord')}] ${i.line ? t('lineLabel', { line: i.line }) : ''}${i.message}`;
-    return i.line
-      ? `<button class="problem-item ${i.severity}" data-problem-line="${i.line}">${escapeHtml(label)}</button>`
-      : `<div class="problem-item ${i.severity}">${escapeHtml(label)}</div>`;
+  // Keep the index into problemsItems on each row: the context menu
+  // (copy whole problem) must act on the item, not on rendered text.
+  const shown = problemsItems
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) =>
+      problemsFilter === 'all' || item.severity === problemsFilter);
+  $('problems-list').innerHTML = shown.map(({ item, index }) => {
+    const label = problemText(item);
+    return item.line
+      ? `<button class="problem-item ${item.severity}" data-problem-index="${index}" data-problem-line="${item.line}">${escapeHtml(label)}</button>`
+      : `<div class="problem-item ${item.severity}" data-problem-index="${index}">${escapeHtml(label)}</div>`;
   }).join('') || `<div class="problem-item info">${t('noItemsFilter')}</div>`;
   $('problems-list').querySelectorAll('[data-problem-line]').forEach(btn =>
     btn.addEventListener('click', () => goToLine(Number(btn.dataset.problemLine))));
@@ -2275,6 +2328,24 @@ $('status-problems').addEventListener('click', () => {
   $('problems').hidden = false;
   $('problems').classList.remove('collapsed');
   renderProblems();
+});
+$('problems-export-csv').addEventListener('click', exportProblemsCsv);
+$('problems-list').addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('[data-problem-index]');
+  if (!row) return;
+  const item = problemsItems[Number(row.dataset.problemIndex)];
+  if (!item) return;
+  e.preventDefault();
+  const items = [
+    { label: t('copyProblem'), action: () => copyProblem(item) },
+  ];
+  if (item.line) {
+    items.push({ label: t('goToLine', { line: item.line }),
+      action: () => goToLine(item.line) });
+  }
+  items.push({ separator: true },
+    { label: t('exportProblemsCsvTitle'), action: exportProblemsCsv });
+  showContextMenu(e.clientX, e.clientY, items);
 });
 $('status-version').addEventListener('click', () => openSettings('version'));
 function renderStatusVersion() {

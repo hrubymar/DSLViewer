@@ -292,7 +292,11 @@ button.tree-dir { display: block; width: calc(100% - 12px); text-align: left; bo
 .problems-filters button.active { background: var(--bg-active); color: var(--fg);
   border-color: var(--border-strong); }
 #problems-list { max-height: 130px; overflow: auto; padding: 0 6px 6px; }
-#problems.collapsed #problems-list, #problems.collapsed .problems-filters { display: none; }
+#problems.collapsed #problems-list,
+#problems.collapsed .problems-filters [data-problems-filter] { display: none; }
+#problems-export-csv { border-color: var(--border-strong); color: var(--fg); }
+#problems-export-csv:hover:not(:disabled) { background: var(--bg-hover); }
+#problems-export-csv:disabled { opacity: .45; cursor: default; }
 .problem-item {
   display: block; width: 100%; text-align: left; background: transparent; border: 0;
   padding: 3px 8px; border-radius: 5px; font-size: 12.5px;

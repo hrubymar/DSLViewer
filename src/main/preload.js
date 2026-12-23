@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   exportDiagram: (format, source, filePath, viewKey, manualLayouts) =>
     ipcRenderer.invoke('export', format, source, filePath, viewKey, manualLayouts),
   saveBinary: (defaultName, base64) => ipcRenderer.invoke('save-binary', defaultName, base64),
+  exportProblemsCsv: (items, file) => ipcRenderer.invoke('export-problems-csv', items, file),
   loadExample: (name) => ipcRenderer.invoke('load-example', name),
   getPathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   openDropped: (filePath) => ipcRenderer.invoke('open-dropped', filePath),

@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.29.0**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.0**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -162,7 +162,7 @@ Ověřeno na testovacích DSL souborech z původního repa
 (107 fixture, 79 bez varování;
 podrobnosti v [docs/PARITY.md](docs/PARITY.md)). To neznamená plnou
 sémantickou paritu — některé konstrukty se jen přeskočí s varováním
-(viz níže). Aktuální počet testů: 166.
+(viz níže). Aktuální počet testů: 175.
 
 ## Ovládání a klávesové zkratky
 
@@ -171,7 +171,10 @@ Nedávné / Příklad**; dokumentace a nastavení jsou v levém activity baru.
 Soubor `.dsl`/`.json` i celou složku lze přetáhnout do okna. Bez otevřeného
 souboru (a bez rozpracovaného draftu) se ukáže uvítací obrazovka s nedávnými
 soubory a příklady. Stavový řádek dole ukazuje počty chyb/varování (klik
-otevře panel problémů; klik na problém skočí na řádek), pozici kurzoru,
+otevře panel problémů; klik na problém skočí na řádek, pravé tlačítko
+na problému nabídne zkopírování celé chyby/varování a tlačítko
+**Export CSV** v hlavičce panelu vyexportuje všechny problémy do CSV
+se sloupci `severity,line,type,message,file`), pozici kurzoru,
 statistiky modelu a verzi s indikátorem aktualizace.
 
 Panel složky obsahuje u otevřeného souboru podsložky **Objekty / Vazby /
@@ -279,3 +282,14 @@ boxes, branding/terminology/animation badges in SVG, LICENSE + README in
 the package, README and big-bank example brought up to date. 166 tests;
 parity 107/107 fixtures, 79 warning-free (down from 82: new warnings for
 previously silent constructs such as groups inside elements).
+
+## 0.30.0
+
+Problems panel: right-click a problem to copy the whole error/warning
+(severity, line, type and message) or jump to its line, and an
+**Export CSV** button in the panel header that exports all problems
+(not just the filtered ones) via a save dialog. CSV is RFC 4180 with
+CRLF endings, a UTF-8 BOM for Excel, formula-injection protection and
+columns `severity,line,type,message,file`; the default file name is
+derived from the current workspace (e.g. `workspace-problems.csv`).
+175 tests; parity 107/107 fixtures, 79 warning-free.

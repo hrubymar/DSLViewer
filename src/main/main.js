@@ -16,6 +16,10 @@ const { pathToFileURL } = require('node:url');
 const { resolveView, inspectWorkspace } = require('../core/workspace');
 const { renderSvg, styleFor } = require('../core/layout');
 const { FORMATS } = require('../core/exporters');
+const {
+  buildProblemsCsv, problemsCsvDefaultName, normalizeProblem,
+  MAX_PROBLEMS, MAX_CSV_BYTES,
+} = require('../core/problems');
 
 let mainWindow = null;
 
@@ -61,6 +65,9 @@ const MAIN_I18N = {
     updateInstallFailed: 'Installing the update failed: {detail}',
     updateTruncated: 'The installer download was truncated (size mismatch); installation was stopped.',
     exportInProgress: 'An export is already in progress.',
+    exportProblemsCsvTitle: 'Export problems to CSV',
+    noProblemsExport: 'There are no problems to export.',
+    problemsExportTooLarge: 'Too many problems to export.',
   },
   cs: {
     file: 'Soubor', openDsl: 'Otevřít DSL…', openFolder: 'Otevřít složku…', save: 'Uložit',
@@ -100,6 +107,9 @@ const MAIN_I18N = {
     updateInstallFailed: 'Instalace aktualizace selhala: {detail}',
     updateTruncated: 'Stahování instalátoru bylo useknuté (nesouhlasí velikost); instalace byla zastavena.',
     exportInProgress: 'Export už probíhá.',
+    exportProblemsCsvTitle: 'Exportovat problémy do CSV',
+    noProblemsExport: 'Žádné problémy k exportu.',
+    problemsExportTooLarge: 'Příliš mnoho problémů k exportu.',
   },
   hr: {
     file: 'Datoteka', openDsl: 'Otvori DSL…', openFolder: 'Otvori mapu…', save: 'Spremi',
@@ -139,6 +149,9 @@ const MAIN_I18N = {
     updateInstallFailed: 'Instalacija ažuriranja nije uspjela: {detail}',
     updateTruncated: 'Preuzimanje instalacijskog programa je prekinuto (veličina se ne podudara); instalacija je zaustavljena.',
     exportInProgress: 'Izvoz je već u tijeku.',
+    exportProblemsCsvTitle: 'Izvezi probleme u CSV',
+    noProblemsExport: 'Nema problema za izvoz.',
+    problemsExportTooLarge: 'Previše problema za izvoz.',
   },
 };
 let currentLang = 'en';
@@ -979,6 +992,33 @@ ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
   if (canceled || !chosen) return null;
   const target = chosen.toLowerCase().endsWith('.png') ? chosen : `${chosen}.png`;
   atomicWriteFileSync(target, buffer);
+  return target;
+});
+
+ipcMain.handle('export-problems-csv', async (_event, items, file) => {
+  // Narrow handler: the renderer sends problem items, main builds the
+  // CSV itself (no arbitrary content), the user picks the target in a
+  // save dialog, and the file is not added to recents/known paths.
+  if (!Array.isArray(items) || !items.length) {
+    throw new Error(mt('noProblemsExport'));
+  }
+  if (items.length > MAX_PROBLEMS) {
+    throw new Error(mt('problemsExportTooLarge'));
+  }
+  const normalized = items.map(normalizeProblem);
+  const fileLabel = typeof file === 'string' ? file.slice(0, 1024) : '';
+  const content = buildProblemsCsv(normalized, fileLabel);
+  if (Buffer.byteLength(content, 'utf8') > MAX_CSV_BYTES) {
+    throw new Error(mt('problemsExportTooLarge'));
+  }
+  const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
+    title: mt('exportProblemsCsvTitle'),
+    defaultPath: problemsCsvDefaultName(fileLabel),
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  if (canceled || !chosen) return null;
+  const target = chosen.toLowerCase().endsWith('.csv') ? chosen : `${chosen}.csv`;
+  atomicWriteFileSync(target, content);
   return target;
 });
 
