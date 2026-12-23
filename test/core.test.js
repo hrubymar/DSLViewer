@@ -115,7 +115,7 @@ test('inspection flags unknown references and missing descriptions', () => {
     } views { systemLandscape "L" { include * } } }`);
   const violations = inspectWorkspace(ws);
   assert.ok(violations.some(v => v.severity === 'error' && /ghost/.test(v.message)));
-  assert.ok(violations.some(v => /nemá popis/.test(v.message)));
+  assert.ok(violations.some(v => /has no description/.test(v.message)));
 });
 
 test('unsupported constructs become warnings, not crashes', () => {
@@ -244,10 +244,10 @@ test('phase 4: !docs and !decisions import, expanded inspection', () => {
   assert.strictEqual(ws.documentation.decisions[0].title, 'Use Node.js');
   assert.strictEqual(ws.documentation.decisions[0].status, 'Accepted');
   const violations = inspectWorkspace(ws);
-  assert.ok(violations.some(v => /nemá popis/.test(v.message))); // person without description
+  assert.ok(violations.some(v => /has no description/.test(v.message))); // person without description
   const empty = inspectWorkspace(parseDsl('workspace "E" { model {} views {} }'));
-  assert.ok(empty.some(v => /Model je prázdný/.test(v.message)));
-  assert.ok(empty.some(v => /žádný pohled/.test(v.message)));
+  assert.ok(empty.some(v => /model is empty/.test(v.message)));
+  assert.ok(empty.some(v => /has no views/.test(v.message)));
 });
 
 test('phase 6: manual layout positions override automatic layout', async () => {

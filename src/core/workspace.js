@@ -1,4 +1,5 @@
 'use strict';
+const { messagesFor } = require('./messages');
 /** View resolution, inspection and Structurizr JSON export. */
 
 const indexCache = new WeakMap();
@@ -197,7 +198,8 @@ function resolveView(workspace, view, _depth = 0) {
 }
 
 /** Basic inspection rules (subset of structurizr-inspection). */
-function inspectWorkspace(workspace) {
+function inspectWorkspace(workspace, lang) {
+  const msg = messagesFor(lang);
   const violations = [];
   const byId = indexElements(workspace);
   const push = (severity, message, elementId) => violations.push({ severity, message, elementId: elementId || null });
@@ -205,56 +207,56 @@ function inspectWorkspace(workspace) {
   for (const e of workspace.model.elements) {
     if (!e.description && !e.type.endsWith('Instance') &&
         !['Group', 'Deployment Group', 'Deployment Node', 'Infrastructure Node'].includes(e.type)) {
-      push('warning', `Prvek '${e.name}' (${e.id}) nemá popis`, e.id);
+      push('warning', msg.noDescription(e), e.id);
     }
     if ((e.type === 'Container' || e.type === 'Component') && !e.technology) {
-      push('warning', `${e.type} '${e.name}' nemá uvedenou technologii`, e.id);
+      push('warning', msg.noTechnology(e), e.id);
     }
     if (e.instanceOf && !byId.has(e.instanceOf)) {
-      push('error', `Instance '${e.id}' odkazuje na neznámý prvek '${e.instanceOf}'`, e.id);
+      push('error', msg.unknownInstanceOf(e), e.id);
     }
   }
   const connected = new Set();
   for (const r of workspace.model.relationships) {
     connected.add(r.sourceId); connected.add(r.destinationId);
-    if (!byId.has(r.sourceId)) push('error', `Vztah odkazuje na neznámý zdroj '${r.sourceId}'`);
-    if (!byId.has(r.destinationId)) push('error', `Vztah odkazuje na neznámý cíl '${r.destinationId}'`);
-    if (!r.description) push('info', `Vztah ${r.sourceId} -> ${r.destinationId} nemá popis`);
+    if (!byId.has(r.sourceId)) push('error', msg.unknownSource(r));
+    if (!byId.has(r.destinationId)) push('error', msg.unknownDestination(r));
+    if (!r.description) push('info', msg.relNoDescription(r));
   }
   for (const e of workspace.model.elements) {
     if (!connected.has(e.id) && !e.parentId && !e.environment && workspace.model.elements.length > 1) {
-      push('info', `Prvek '${e.name}' (${e.id}) nemá žádné vztahy`, e.id);
+      push('info', msg.noRelationships(e), e.id);
     }
   }
   // --- phase 4: inspections mirroring structurizr-inspection ---
-  if (!workspace.model.elements.length) push('error', 'Model je prázdný (EmptyModel)');
-  if (!workspace.views.length) push('warning', 'Workspace nemá žádný pohled (EmptyViews)');
+  if (!workspace.model.elements.length) push('error', msg.emptyModel());
+  if (!workspace.views.length) push('warning', msg.emptyViews());
   const systems = workspace.model.elements.filter(e => e.type === 'Software System');
   const contextViews = workspace.views.filter(v => v.type === 'systemcontext');
   const containerViews = workspace.views.filter(v => v.type === 'container');
   const detailedSystems = new Set(containerViews.map(v => v.scopeId).filter(Boolean));
   if (systems.length > 1 && detailedSystems.size > 1) {
-    push('info', 'Více softwarových systémů má detailní container pohledy (MultipleSoftwareSystemsDetailed)');
+    push('info', msg.multipleDetailed());
   }
   if (systems.length > 1 && new Set(contextViews.map(v => v.scopeId)).size > 1) {
-    push('info', 'Více softwarových systémů má system context pohledy (SystemContextViewsForMultipleSoftwareSystems)');
+    push('info', msg.multipleContext());
   }
   for (const e of workspace.model.elements) {
     if ((e.type === 'Deployment Node' || e.type === 'Infrastructure Node') && !e.technology) {
-      push('warning', `${e.type} '${e.name}' nemá uvedenou technologii`, e.id);
+      push('warning', msg.noTechnology(e), e.id);
     }
     if (e.type === 'Deployment Node' &&
         !workspace.model.elements.some(k => k.parentId === e.id)) {
-      push('warning', `Deployment node '${e.name}' je prázdný (EmptyDeploymentNode)`, e.id);
+      push('warning', msg.emptyDeploymentNode(e), e.id);
     }
     if (/^(person|softwaresystem|container|component|deploymentnode|infrastructurenode)-?\d+$/i.test(e.id)) {
-      push('info', `Prvek '${e.name}' má generovaný identifikátor '${e.id}' (GeneratedKey)`, e.id);
+      push('info', msg.generatedKey(e), e.id);
     }
   }
   for (const r of workspace.model.relationships) {
     const dest = byId.get(r.destinationId);
     if (dest && ['Container', 'Component'].includes(dest.type) && !r.technology && !r.implied) {
-      push('info', `Vztah ${r.sourceId} -> ${r.destinationId} nemá technologii (RelationshipTechnology)`);
+      push('info', msg.relNoTechnology(r));
     }
   }
   const inViews = new Set();
@@ -262,33 +264,33 @@ function inspectWorkspace(workspace) {
     const resolved = resolveView(workspace, v);
     resolved.elements.forEach(e => inViews.add(e.id));
     if (!resolved.elements.length && v.type !== 'image') {
-      push('warning', `Pohled '${v.key}' je prázdný (EmptyView)`);
+      push('warning', msg.emptyView(v));
     }
     if (/^(systemlandscape|systemcontext|container|component|deployment|dynamic)-/.test(v.key)) {
-      push('info', `Pohled má generovaný klíč '${v.key}' (GeneratedKey)`);
+      push('info', msg.generatedViewKey(v));
     }
   }
   for (const e of workspace.model.elements) {
     if (!inViews.has(e.id) && !e.type.endsWith('Instance') &&
         ['Person', 'Software System', 'Container', 'Component'].includes(e.type)) {
-      push('info', `Prvek '${e.name}' (${e.id}) není v žádném pohledu (ElementNotIncludedInAnyViews)`, e.id);
+      push('info', msg.notInAnyView(e), e.id);
     }
   }
   for (const style of workspace.styles.elements) {
     if (style.metadata && !String(style.metadata).includes('{')) {
-      push('info', `Styl '${style.tag}' má metadata bez zástupného symbolu (ElementStyleMetadata)`);
+      push('info', msg.styleMetadata(style));
     }
   }
   const scope = workspace.properties && workspace.properties['structurizr.scope'];
   if (scope && !['softwaresystem', 'landscape', 'none'].includes(String(scope).toLowerCase())) {
-    push('warning', `Neznámý structurizr.scope '${scope}' (WorkspaceScope)`);
+    push('warning', msg.unknownScope(scope));
   }
   for (const v of workspace.views) {
     if (v.scopeId && !byId.has(v.scopeId) && v.type !== 'dynamic') {
-      push('error', `Pohled '${v.key}' odkazuje na neznámý prvek '${v.scopeId}'`);
+      push('error', msg.viewUnknownScope(v));
     }
     if (v.type === 'filtered' && !workspace.views.some(b => b.key === v.baseViewKey)) {
-      push('error', `Filtrovaný pohled '${v.key}' odkazuje na neznámý základní pohled '${v.baseViewKey}'`);
+      push('error', msg.filteredUnknownBase(v));
     }
   }
   return violations;

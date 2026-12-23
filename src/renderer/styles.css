@@ -182,7 +182,7 @@ button.tree-dir { display: block; width: calc(100% - 12px); text-align: left; bo
   border-radius: 4px;
 }
 .tree-section-head:hover { background: var(--accent-soft); }
-.tree-section-body { margin-left: 14px; max-height: 260px; overflow: auto; }
+.tree-section-body { margin-left: 14px; }
 .tree-item {
   display: block; width: 100%; text-align: left; background: transparent;
   border: 0; border-left: 3px solid transparent; color: inherit;

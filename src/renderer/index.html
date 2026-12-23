@@ -105,11 +105,11 @@
     </div>
     <div id="problems" hidden>
       <div class="problems-head">
-        <button id="problems-toggle" title="Sbalit/rozbalit problémy">▾ Problémy <span id="problems-count"></span></button>
+        <button id="problems-toggle" title="Sbalit/rozbalit problémy">▾ <span data-i18n="problems">Problems</span> <span id="problems-count"></span></button>
         <div class="problems-filters" role="group" aria-label="Filtr problémů">
-          <button data-problems-filter="all" class="active">Vše</button>
-          <button data-problems-filter="error">Chyby</button>
-          <button data-problems-filter="warning">Varování</button>
+          <button data-problems-filter="all" class="active" data-i18n="all">All</button>
+          <button data-problems-filter="error" data-i18n="errors">Errors</button>
+          <button data-problems-filter="warning" data-i18n="warnings">Warnings</button>
         </div>
       </div>
       <div id="problems-list"></div>

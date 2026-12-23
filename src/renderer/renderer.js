@@ -503,7 +503,7 @@ async function parse() {
   const seq = ++parseSeq;
   renderGutter();
   updateHighlight();
-  const { ok, result, error, scanned } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
+  const { ok, result, error, scanned } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey, currentLang);
   if (seq !== parseSeq) return; // a newer parse superseded this one
   if (!ok) {
     setLineDiagnostics([], error);
@@ -811,6 +811,21 @@ function renderModelSections(file, matchingViews, query) {
     + '</div>';
 }
 
+async function revealElementInDiagram(id) {
+  const inCurrent = () => $('diagram').querySelector(`.node[data-id="${CSS.escape(id)}"]`);
+  if (!inCurrent()) {
+    const view = currentViews.find(v => (v.memberElements || []).includes(id));
+    if (view) {
+      currentViewKey = view.key;
+      await showView();
+    }
+  }
+  selectedElementId = id;
+  applySelection();
+  const node = inCurrent();
+  if (node) node.scrollIntoView({ block: 'center', inline: 'center' });
+  return !!node;
+}
 function renderModelPanel() {
   const tree = $('model-tree');
   if (!tree) return;
@@ -829,9 +844,11 @@ function bindModelSectionHandlers(tree) {
     });
   });
   tree.querySelectorAll('[data-element]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       panelSelection = { kind: 'element', id: btn.dataset.element };
       renderModelPanel();
+      goToDefinition(btn.dataset.element);
+      await revealElementInDiagram(btn.dataset.element);
     });
     btn.addEventListener('dblclick', () => goToDefinition(btn.dataset.element));
   });
@@ -1011,6 +1028,7 @@ $('language-select').addEventListener('change', (e) => {
   applyI18n();
   renderFileTree();
   renderModelPanel();
+  parse();
 });
 if (localStorage.getItem('modelPanelVisible') === '1') setModelPanelVisible(true);
 $('activity-settings').addEventListener('click', () => openSettings('general'));

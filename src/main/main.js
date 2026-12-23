@@ -13,7 +13,7 @@ const { FORMATS } = require('../core/exporters');
 
 let mainWindow = null;
 
-async function summarize(workspace, manualLayouts, onlyViewKey, source) {
+async function summarize(workspace, manualLayouts, onlyViewKey, source, lang) {
   // A file without views still deserves a diagram: synthesize one with
   // all elements and dashed parent (containment) links.
   if (!workspace.views.length && workspace.model.elements.length) {
@@ -27,7 +27,7 @@ async function summarize(workspace, manualLayouts, onlyViewKey, source) {
     name: workspace.name,
     description: workspace.description,
     warnings: workspace.warnings,
-    violations: inspectWorkspace(workspace),
+    violations: inspectWorkspace(workspace, lang),
     stats: {
       elements: workspace.model.elements.length,
       relationships: workspace.model.relationships.length,
@@ -145,9 +145,9 @@ function createWindow() {
   ]));
 }
 
-ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyViewKey) => {
+ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyViewKey, lang) => {
   try {
-    return { ok: true, result: await summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey, source) };
+    return { ok: true, result: await summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey, source, lang) };
   } catch (e) {
     let scanned = null;
     try { scanned = scanDslSource(source); } catch {}
