@@ -464,3 +464,10 @@ button.status-item:hover { background: var(--bg-hover); color: var(--fg); }
 main:has(#welcome:not([hidden])) #zoom-controls,
 main:has(#welcome:not([hidden])) #minimap { display: none; }
 .tree-scanned-note { font-size: 11px; opacity: .75; padding: 2px 6px; font-style: italic; }
+#model-panel {
+  width: 280px; min-width: 200px; display: flex; flex-direction: column;
+  border-right: 1px solid var(--border, #2c3647); min-height: 0;
+}
+#model-panel[hidden] { display: none; }
+#model-search { margin: 8px; padding: 6px 8px; }
+#model-tree { flex: 1; overflow: auto; padding: 0 6px 10px; }

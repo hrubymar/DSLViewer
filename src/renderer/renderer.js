@@ -523,6 +523,7 @@ async function parse() {
   currentViews = result.views;
   currentModel = result.model || { elements: [], relationships: [] };
   renderFileTree();
+  renderModelPanel();
   currentDocumentation = result.documentation;
   const previous = currentViewKey;
   currentViewKey = currentViews.some(v => v.key === previous)
@@ -778,7 +779,7 @@ function renderModelSections(file, matchingViews, query) {
     const slice = expanded ? items : items.slice(0, PANEL_LIMIT);
     let html = slice.map(render).join('');
     if (!expanded && items.length > PANEL_LIMIT) {
-      html += `<button class="tree-item tree-show-all" data-show-all="${key}">Zobrazit vše (${items.length})</button>`;
+      html += `<button class="tree-item tree-show-all" data-show-all="${key}">${t('showAll')} (${items.length})</button>`;
     }
     return html;
   };
@@ -803,11 +804,62 @@ function renderModelSections(file, matchingViews, query) {
        data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
        data-panel-view="${escapeHtml(v.key)}" title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`);
   return '<div class="tree-sections">'
-    + (currentModel.scanned ? '<div class="tree-scanned-note">Nalezeno textovým skenem (validátor: 0 objektů)</div>' : '')
-    + section('objects', 'Objekty', elements.length, currentModel.elements.length, objects)
-    + section('relationships', 'Vazby', relationships.length, currentModel.relationships.length, rels)
-    + section('views', 'Pohledy', panelViews.length, Math.max(currentViews.length, panelViews.length), views)
+    + (currentModel.scanned ? `<div class="tree-scanned-note">${t('scannedNote')}</div>` : '')
+    + section('objects', t('objects'), elements.length, currentModel.elements.length, objects)
+    + section('relationships', t('relationships'), relationships.length, currentModel.relationships.length, rels)
+    + section('views', t('views'), panelViews.length, Math.max(currentViews.length, panelViews.length), views)
     + '</div>';
+}
+
+function renderModelPanel() {
+  const tree = $('model-tree');
+  if (!tree) return;
+  const query = ($('model-search').value || '').trim().toLowerCase();
+  const file = { filePath: currentFile };
+  tree.innerHTML = renderModelSections(file, currentViews, query);
+  bindModelSectionHandlers(tree);
+}
+function bindModelSectionHandlers(tree) {
+  tree.querySelectorAll('[data-section]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.section;
+      collapsedSections.has(key) ? collapsedSections.delete(key) : collapsedSections.add(key);
+      try { localStorage.setItem('collapsedSections', JSON.stringify([...collapsedSections])); } catch {}
+      renderModelPanel();
+    });
+  });
+  tree.querySelectorAll('[data-element]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      panelSelection = { kind: 'element', id: btn.dataset.element };
+      renderModelPanel();
+    });
+    btn.addEventListener('dblclick', () => goToDefinition(btn.dataset.element));
+  });
+  tree.querySelectorAll('[data-relationship]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      panelSelection = { kind: 'relationship', id: btn.dataset.relationship };
+      renderModelPanel();
+    });
+  });
+  tree.querySelectorAll('[data-panel-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      panelSelection = { kind: 'view', id: btn.dataset.panelView };
+      openFolderFile(currentFile, btn.dataset.panelView);
+      renderModelPanel();
+    });
+  });
+  tree.querySelectorAll('[data-show-all]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      expandedSections.add(btn.dataset.showAll);
+      renderModelPanel();
+    });
+  });
+}
+function setModelPanelVisible(visible) {
+  $('model-panel').hidden = !visible;
+  $('activity-model').classList.toggle('active', visible);
+  localStorage.setItem('modelPanelVisible', visible ? '1' : '0');
+  if (visible) renderModelPanel();
 }
 
 function renderFileTree() {
@@ -963,6 +1015,19 @@ $('btn-rescan').addEventListener('click', async () => {
 $('btn-close-folder').addEventListener('click', () => setSidebarVisible(false));
 $('activity-explorer').addEventListener('click', toggleSidebar);
 $('activity-docs').addEventListener('click', openDocs);
+$('activity-model').addEventListener('click', () => setModelPanelVisible($('model-panel').hidden));
+$('btn-close-model').addEventListener('click', () => setModelPanelVisible(false));
+$('model-search').addEventListener('input', renderModelPanel);
+applyI18n();
+$('language-select').value = currentLang;
+$('language-select').addEventListener('change', (e) => {
+  currentLang = e.target.value;
+  localStorage.setItem('language', currentLang);
+  applyI18n();
+  renderFileTree();
+  renderModelPanel();
+});
+if (localStorage.getItem('modelPanelVisible') === '1') setModelPanelVisible(true);
 $('activity-settings').addEventListener('click', () => openSettings('general'));
 // VS Code-style sidebar resize
 (() => {
