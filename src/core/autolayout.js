@@ -1,0 +1,243 @@
+'use strict';
+/**
+ * Automatic layout imitating structurizr-autolayout.
+ *
+ * Upstream does not lay out diagrams itself: DOTExporter writes a Graphviz
+ * DOT file (compound=true, splines=polyline, rankdir from autoLayout,
+ * ranksep/nodesep defaulting to 300 at 300dpi, clusters with margin=25 for
+ * boundaries/groups/deployment nodes, fixed-size nodes from element styles,
+ * lhead/ltail compound edges for deployment nodes), runs the external
+ * Graphviz `dot -Tsvg`, and reads element positions and edge vertices back
+ * from the SVG.
+ *
+ * Without a Graphviz binary we reproduce the same layered (Sugiyama/dot)
+ * algorithm in JS: cycle breaking, longest-path rank assignment, dummy
+ * nodes for long edges, barycenter crossing minimisation sweeps, and
+ * coordinate assignment honouring rank/node separation. Edge routes follow
+ * the dummy-node chain as polylines, like splines=polyline vertices.
+ */
+
+function breakCycles(nodes, edges) {
+  const adjacency = new Map(nodes.map(n => [n, []]));
+  for (const e of edges) adjacency.get(e.sourceId)?.push(e);
+  const state = new Map(); // 1 = in stack, 2 = done
+  const reversed = new Set();
+  const visit = (id) => {
+    state.set(id, 1);
+    for (const e of adjacency.get(id) || []) {
+      if (state.get(e.destinationId) === 1) reversed.add(e);
+      else if (!state.has(e.destinationId)) visit(e.destinationId);
+    }
+    state.set(id, 2);
+  };
+  for (const n of nodes) if (!state.has(n)) visit(n);
+  return edges.map(e => reversed.has(e)
+    ? { ...e, sourceId: e.destinationId, destinationId: e.sourceId, reversed: true }
+    : e);
+}
+
+function assignRanks(nodes, edges, fixedRanks) {
+  const rank = new Map(nodes.map(n => [n, fixedRanks?.get(n) ?? 0]));
+  const fixed = new Set(fixedRanks ? [...fixedRanks.keys()] : []);
+  for (let iter = 0; iter < nodes.length + 2; iter++) {
+    let changed = false;
+    for (const e of edges) {
+      if (fixed.has(e.destinationId)) continue;
+      const want = rank.get(e.sourceId) + 1;
+      if (want > rank.get(e.destinationId) && want <= nodes.length) {
+        rank.set(e.destinationId, want);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return rank;
+}
+
+/**
+ * Lay out nodes/edges. Returns { positions: Map(id->{x,y} top-left),
+ * edgePaths: Map(edgeId->[points centre-to-centre]), width, height }.
+ * options: { direction, rankSeparation, nodeSeparation, nodeW, nodeH,
+ *            fixedRanks: Map(id->rank) for boundary containment }
+ */
+function layeredLayout(nodeIds, rawEdges, options = {}) {
+  const direction = (options.direction || 'tb').toLowerCase();
+  const horizontal = direction === 'lr' || direction === 'rl';
+  const nodeW = options.nodeW || 260;
+  const nodeH = options.nodeH || 130;
+  // upstream separations are in 300dpi units, default 300; scale to our px
+  const rankGap = Math.max(30, ((options.rankSeparation ?? 300) / 300) * 120);
+  const nodeGap = Math.max(24, ((options.nodeSeparation ?? 300) / 300) * 80);
+  const margin = 60;
+
+  const ids = new Set(nodeIds);
+  const edges = breakCycles(nodeIds,
+    rawEdges.filter(e => ids.has(e.sourceId) && ids.has(e.destinationId) &&
+      e.sourceId !== e.destinationId));
+  const rank = assignRanks(nodeIds, edges, options.fixedRanks);
+  const minRank = Math.min(0, ...rank.values());
+  if (minRank < 0) for (const [id, r] of rank) rank.set(id, r - minRank);
+  const maxRank = Math.max(0, ...rank.values());
+
+  // dummy nodes for edges spanning more than one rank
+  let dummySeq = 0;
+  const layers = Array.from({ length: maxRank + 1 }, () => []);
+  const order = new Map();
+  for (const id of nodeIds) {
+    order.set(id, layers[rank.get(id)].length);
+    layers[rank.get(id)].push(id);
+  }
+  const chains = new Map(); // edgeId -> [source, dummy..., destination]
+  const layerEdges = []; // {from, to} between adjacent layers (incl. dummies)
+  for (const e of edges) {
+    const chain = [e.sourceId];
+    let prev = e.sourceId;
+    for (let r = rank.get(e.sourceId) + 1; r < rank.get(e.destinationId); r++) {
+      const dummy = `__dummy_${dummySeq++}`;
+      order.set(dummy, layers[r].length);
+      layers[r].push(dummy);
+      chain.push(dummy);
+      layerEdges.push({ from: prev, to: dummy });
+      prev = dummy;
+    }
+    chain.push(e.destinationId);
+    layerEdges.push({ from: prev, to: e.destinationId });
+    chains.set(e.id, e.reversed ? [...chain].reverse() : chain);
+  }
+
+  // barycenter crossing minimisation (dot uses median + transpose; the
+  // barycenter heuristic with alternating sweeps is the classic stand-in)
+  const neighbours = new Map();
+  for (const { from, to } of layerEdges) {
+    if (!neighbours.has(from)) neighbours.set(from, []);
+    if (!neighbours.has(to)) neighbours.set(to, []);
+    neighbours.get(from).push(to);
+    neighbours.get(to).push(from);
+  }
+  const barycenter = (id) => {
+    const ns = neighbours.get(id) || [];
+    if (!ns.length) return order.get(id);
+    return ns.reduce((sum, n) => sum + order.get(n), 0) / ns.length;
+  };
+  const countCrossings = () => {
+    let crossings = 0;
+    for (let i = 0; i < layerEdges.length; i++) {
+      for (let j = i + 1; j < layerEdges.length; j++) {
+        const a = layerEdges[i], b = layerEdges[j];
+        // only edges between the same pair of layers can cross
+        const rankOf = (id) => layers.findIndex(l => l.includes(id));
+        if (rankOf(a.from) !== rankOf(b.from)) continue;
+        const d1 = order.get(a.from) - order.get(b.from);
+        const d2 = order.get(a.to) - order.get(b.to);
+        if (d1 * d2 < 0) crossings++;
+      }
+    }
+    return crossings;
+  };
+  let bestCrossings = countCrossings();
+  let bestLayers = layers.map(l => [...l]);
+  for (let sweep = 0; sweep < 24; sweep++) {
+    const down = sweep % 2 === 0;
+    const range = down
+      ? layers.map((_, i) => i).slice(1)
+      : layers.map((_, i) => i).reverse().slice(1);
+    let changed = false;
+    for (const r of range) {
+      const before = layers[r].join(',');
+      layers[r] = layers[r]
+        .map(id => ({ id, key: barycenter(id), ord: order.get(id) }))
+        .sort((a, b) => a.key - b.key || a.ord - b.ord)
+        .map(x => x.id);
+      layers[r].forEach((id, i) => order.set(id, i));
+      if (layers[r].join(',') !== before) changed = true;
+    }
+    const crossings = countCrossings();
+    if (crossings < bestCrossings) {
+      bestCrossings = crossings;
+      bestLayers = layers.map(l => [...l]);
+    }
+    if (!changed || bestCrossings === 0) break;
+  }
+  for (let r = 0; r < layers.length; r++) {
+    layers[r] = bestLayers[r];
+    layers[r].forEach((id, i) => order.set(id, i));
+  }
+
+  // coordinate assignment: centre each layer, then pull nodes towards the
+  // barycentre of their neighbours while keeping node separation
+  const crossStep = (horizontal ? nodeH : nodeW) + nodeGap;
+  const mainStep = (horizontal ? nodeW : nodeH) + rankGap;
+  const maxInLayer = Math.max(1, ...layers.map(l => l.length));
+  const crossSize = maxInLayer * crossStep;
+  const cross = new Map();
+  layers.forEach((layer) => {
+    const offset = (crossSize - layer.length * crossStep) / 2;
+    layer.forEach((id, i) => cross.set(id, offset + i * crossStep + crossStep / 2));
+  });
+  for (let iter = 0; iter < 12; iter++) {
+    for (const layer of layers) {
+      for (const id of layer) {
+        const ns = neighbours.get(id) || [];
+        if (!ns.length) continue;
+        const target = ns.reduce((s, n) => s + cross.get(n), 0) / ns.length;
+        cross.set(id, cross.get(id) + (target - cross.get(id)) * 0.5);
+      }
+      // enforce separation in layer order
+      const sorted = [...layer].sort((a, b) => order.get(a) - order.get(b));
+      for (let i = 1; i < sorted.length; i++) {
+        const min = cross.get(sorted[i - 1]) + crossStep;
+        if (cross.get(sorted[i]) < min) cross.set(sorted[i], min);
+      }
+      for (let i = sorted.length - 2; i >= 0; i--) {
+        const max = cross.get(sorted[i + 1]) - crossStep;
+        if (cross.get(sorted[i]) > max) cross.set(sorted[i], max);
+      }
+    }
+  }
+  // final pass: cross coordinates must respect the crossing-minimised
+  // order — reassign the layer's coordinate values in order sequence
+  for (const layer of layers) {
+    const sorted = [...layer].sort((a, b) => order.get(a) - order.get(b));
+    const values = sorted.map(id => cross.get(id)).sort((a, b) => a - b);
+    sorted.forEach((id, i) => cross.set(id, values[i]));
+    for (let i = 1; i < sorted.length; i++) {
+      const min = cross.get(sorted[i - 1]) + crossStep;
+      if (cross.get(sorted[i]) < min) cross.set(sorted[i], min);
+    }
+  }
+  const minCross = Math.min(...cross.values()) - crossStep / 2;
+  if (minCross < 0) for (const [id, v] of cross) cross.set(id, v - minCross);
+  const usedCross = Math.max(...cross.values()) + crossStep / 2;
+
+  const positions = new Map();
+  const centres = new Map();
+  layers.forEach((layer, r) => {
+    const mainIndex = (direction === 'bt' || direction === 'rl') ? maxRank - r : r;
+    const main = margin + 40 + mainIndex * mainStep;
+    for (const id of layer) {
+      const c = margin + cross.get(id);
+      const centre = horizontal
+        ? { x: main + nodeW / 2, y: c }
+        : { x: c, y: main + nodeH / 2 };
+      centres.set(id, centre);
+      if (!id.startsWith('__dummy_')) {
+        positions.set(id, { x: centre.x - nodeW / 2, y: centre.y - nodeH / 2 });
+      }
+    }
+  });
+
+  const edgePaths = new Map();
+  for (const [edgeId, chain] of chains) {
+    edgePaths.set(edgeId, chain.map(id => centres.get(id)).filter(Boolean));
+  }
+  const mainSize = margin * 2 + 40 + (maxRank + 1) * mainStep;
+  const crossTotal = margin * 2 + Math.max(crossSize, usedCross);
+  return {
+    positions,
+    edgePaths,
+    width: horizontal ? mainSize : crossTotal,
+    height: horizontal ? crossTotal : mainSize,
+  };
+}
+
+module.exports = { layeredLayout, breakCycles, assignRanks };

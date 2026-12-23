@@ -567,5 +567,16 @@ Nejdřív tedy golden testy nad fixture, teprve potom UI.
   rozmístění; export SVG/PNG ruční pozice respektuje. Chybí zatím
   ukládání pozic do Structurizr JSON (x/y u prvků pohledu) a editace
   hran.
+- **0.8.0 — autolayout podle originálu**: upstream sám nelayoutuje —
+  `DOTExporter` zapíše Graphviz DOT (compound=true, splines=polyline,
+  rankdir z autoLayout, ranksep/nodesep výchozí 300 při 300 dpi, clustery
+  s margin=25 pro boundary/skupiny/deployment nody, pevné velikosti uzlů
+  ze stylů, lhead/ltail pro deployment), spustí externí Graphviz
+  `dot -Tsvg` a pozice i vrcholy hran přečte zpět z SVG. Bez Graphviz
+  binárky napodobujeme tentýž vrstvený (Sugiyama/dot) algoritmus v JS
+  (`src/core/autolayout.js`): lámání cyklů, přiřazení ranků nejdelší
+  cestou, dummy uzly pro dlouhé hrany, barycentrická minimalizace
+  křížení s výběrem nejlepšího pořadí, přiřazení souřadnic podle
+  rank/node separation z DSL a polyline routing hran přes dummy vrcholy.
 - Další kroky podle roadmapy: fáze 7 (CLI + API klient + MCP), 8
   (PNG/SVG/statický export, témata).

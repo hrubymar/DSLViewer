@@ -261,3 +261,35 @@ test('phase 6: manual layout positions override automatic layout', () => {
   const svg = renderSvg(ws, view, resolveView(ws, view), { user: { x: 900, y: 700 } });
   assert.match(svg, /data-id="user" data-x="900" data-y="700"/);
 });
+
+test('autolayout: barycenter ordering removes crossings, dummy routing', () => {
+  const { layeredLayout } = require('../src/core/autolayout');
+  // crossed bipartite graph: a->y, b->x should reorder one layer
+  const { positions, edgePaths } = layeredLayout(
+    ['a', 'b', 'x', 'y'],
+    [{ id: '1', sourceId: 'a', destinationId: 'y' },
+     { id: '2', sourceId: 'b', destinationId: 'x' },
+     { id: '3', sourceId: 'a', destinationId: 'x' }],
+    {});
+  const edges = [['a', 'y'], ['b', 'x'], ['a', 'x']];
+  let crossings = 0;
+  for (let i = 0; i < edges.length; i++) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const d1 = positions.get(edges[i][0]).x - positions.get(edges[j][0]).x;
+      const d2 = positions.get(edges[i][1]).x - positions.get(edges[j][1]).x;
+      if (d1 * d2 < 0) crossings++;
+    }
+  }
+  assert.strictEqual(crossings, 0);
+  // long edge gets dummy vertices
+  const long = layeredLayout(['a', 'b', 'c'],
+    [{ id: '1', sourceId: 'a', destinationId: 'b' },
+     { id: '2', sourceId: 'b', destinationId: 'c' },
+     { id: '3', sourceId: 'a', destinationId: 'c' }], {});
+  assert.strictEqual(long.edgePaths.get('3').length, 3);
+  // cycle does not hang and ranks stay finite
+  const cyclic = layeredLayout(['a', 'b'],
+    [{ id: '1', sourceId: 'a', destinationId: 'b' },
+     { id: '2', sourceId: 'b', destinationId: 'a' }], {});
+  assert.ok(Number.isFinite(cyclic.positions.get('a').y));
+});

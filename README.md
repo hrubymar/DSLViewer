@@ -96,6 +96,10 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   tlačítkem Panel nebo Ctrl+B, strom souborů a pohledů je sbalitelný;
   prvky diagramu jdou přetahovat myší a pozice se pamatuje per pohled
   (Reset layoutu v ovládání diagramu).
+- **Automatický layout** (0.8.0): vrstvený Sugiyama algoritmus
+  napodobující Graphviz `dot`, který používá originál — minimalizace
+  křížení hran, dummy uzly a polyline routing, respektuje
+  `autoLayout` směr i rank/node separation z DSL.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor

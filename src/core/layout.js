@@ -1,6 +1,8 @@
 'use strict';
 /** Simple layered layout + SVG rendering for a resolved view. */
 
+const { layeredLayout } = require('./autolayout');
+
 const NODE_W = 260;
 const NODE_H = 130;
 const GAP_X = 110;
@@ -56,72 +58,46 @@ function relationshipStyleFor(workspace, rel) {
  */
 function layoutView(workspace, resolved, view) {
   const { elements, relationships, boundary } = resolved;
-  const direction = (view.autoLayout && view.autoLayout.direction) || 'tb';
-  const horizontal = direction === 'lr' || direction === 'rl';
-  const positions = new Map();
-  if (!elements.length) return { positions, width: 800, height: 500, boundaryBox: null };
-
+  if (!elements.length) return { positions: new Map(), width: 800, height: 500, boundaryBox: null };
   if (view.type === 'deployment') return layoutDeployment(workspace, resolved);
 
-  const ids = new Set(elements.map(e => e.id));
-  const edges = relationships.filter(r => ids.has(r.sourceId) && ids.has(r.destinationId));
-  const layer = new Map(elements.map(e => [e.id, 0]));
-  const layerize = (nodes, nodeEdges) => {
-    for (let iter = 0; iter < nodes.length + 2; iter++) {
-      let changed = false;
-      for (const e of nodeEdges) {
-        const want = layer.get(e.sourceId) + 1;
-        if (want > layer.get(e.destinationId) && want <= nodes.length) {
-          layer.set(e.destinationId, want); changed = true;
-        }
-      }
-      if (!changed) break;
-    }
-  };
+  // boundary containment like upstream clusters: children inside, external
+  // senders on the rank before, external receivers after
+  let fixedRanks = null;
   if (boundary) {
-    // Children form the middle layers; external senders go before the
-    // boundary, external receivers after it, so the boundary box never
-    // visually contains an external element.
     const kids = elements.filter(e => e.parentId === boundary.id);
     const kidIds = new Set(kids.map(e => e.id));
-    layerize(kids, edges.filter(e => kidIds.has(e.sourceId) && kidIds.has(e.destinationId)));
-    const maxKidLayer = Math.max(0, ...kids.map(e => layer.get(e.id)));
+    fixedRanks = new Map();
     for (const e of elements) {
       if (kidIds.has(e.id)) continue;
-      const sendsToKid = edges.some(r => r.sourceId === e.id && kidIds.has(r.destinationId));
-      const receivesFromKid = edges.some(r => r.destinationId === e.id && kidIds.has(r.sourceId));
-      layer.set(e.id, sendsToKid && !receivesFromKid ? -1 : maxKidLayer + 1);
+      const sends = relationships.some(r => r.sourceId === e.id && kidIds.has(r.destinationId));
+      const receives = relationships.some(r => r.destinationId === e.id && kidIds.has(r.sourceId));
+      fixedRanks.set(e.id, sends && !receives ? -1 : 99);
     }
-    // shift so the smallest layer is 0
-    const min = Math.min(...layer.values());
-    if (min < 0) for (const [id, l] of layer) layer.set(id, l - min);
-  } else {
-    layerize(elements, edges);
+    // receiver rank depends on kid depth; approximate with kid count cap
+    const kidEdges = relationships.filter(r => kidIds.has(r.sourceId) && kidIds.has(r.destinationId));
+    let depth = 0;
+    const rank = new Map(kids.map(k => [k.id, 0]));
+    for (let i = 0; i < kids.length + 1; i++) {
+      for (const e of kidEdges) {
+        rank.set(e.destinationId, Math.max(rank.get(e.destinationId), rank.get(e.sourceId) + 1));
+      }
+    }
+    depth = Math.max(0, ...rank.values());
+    for (const [id, r] of fixedRanks) if (r === 99) fixedRanks.set(id, depth + 1);
   }
-  const layers = new Map();
-  for (const e of elements) {
-    const l = layer.get(e.id);
-    if (!layers.has(l)) layers.set(l, []);
-    layers.get(l).push(e);
-  }
-  const maxLayer = Math.max(...layers.keys());
-  const maxInLayer = Math.max(...[...layers.values()].map(a => a.length));
-  const stepMain = (horizontal ? NODE_W : NODE_H) + (horizontal ? GAP_X : GAP_Y);
-  const stepCross = (horizontal ? NODE_H : NODE_W) + (horizontal ? GAP_Y : GAP_X);
-  const crossSize = maxInLayer * stepCross;
-  const margin = 60;
 
-  for (const [l, nodes] of layers) {
-    const mainIndex = (direction === 'bt' || direction === 'rl') ? (maxLayer - l) : l;
-    const offset = (crossSize - nodes.length * stepCross) / 2;
-    nodes.forEach((e, i) => {
-      const main = margin + mainIndex * stepMain;
-      const cross = margin + 40 + offset + i * stepCross;
-      positions.set(e.id, horizontal ? { x: main, y: cross } : { x: cross, y: main });
+  const auto = view.autoLayout || {};
+  const { positions, edgePaths, width, height } = layeredLayout(
+    elements.map(e => e.id),
+    relationships.map(r => ({ id: r.id, sourceId: r.sourceId, destinationId: r.destinationId })),
+    {
+      direction: auto.direction || 'tb',
+      rankSeparation: auto.rankSeparation,
+      nodeSeparation: auto.nodeSeparation,
+      nodeW: NODE_W, nodeH: NODE_H,
+      fixedRanks,
     });
-  }
-  const width = horizontal ? margin * 2 + (maxLayer + 1) * stepMain : margin * 2 + crossSize;
-  const height = horizontal ? margin * 2 + 40 + crossSize : margin * 2 + 40 + (maxLayer + 1) * stepMain;
 
   let boundaryBox = null;
   if (boundary) {
@@ -138,7 +114,7 @@ function layoutView(workspace, resolved, view) {
       };
     }
   }
-  return { positions, width, height, boundaryBox };
+  return { positions, edgePaths, width, height, boundaryBox };
 }
 
 function layoutDeployment(workspace, resolved) {
@@ -238,9 +214,11 @@ function nodeSvg(workspace, element, pos) {
 function renderSvg(workspace, view, resolved, manualPositions) {
   const layout = layoutView(workspace, resolved, view);
   const { positions, boundaryBox, boxes } = layout;
+  let { edgePaths } = layout;
   let { width, height } = layout;
   // phase 6: manual layout overrides automatic positions
   if (manualPositions) {
+    edgePaths = null; // manual moves invalidate routed vertices
     for (const [id, pos] of Object.entries(manualPositions)) {
       if (positions.has(id) && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
         positions.set(id, { x: pos.x, y: pos.y });
@@ -276,23 +254,51 @@ function renderSvg(workspace, view, resolved, manualPositions) {
       <text x="${boundaryBox.x + 14}" y="${boundaryBox.y + 24}" class="boundary-label">${esc(boundaryBox.label)}</text>`);
   }
 
-  // edges first (under nodes), labels after nodes
+  // edges first (under nodes), labels after nodes; polyline routing
+  // through dummy-node vertices like Graphviz splines=polyline
   const labelParts = [];
   for (const rel of resolved.relationships) {
     const s = positions.get(rel.sourceId), d = positions.get(rel.destinationId);
     if (!s || !d) continue;
     const st = relationshipStyleFor(workspace, rel);
-    const x1 = s.x + NODE_W / 2, y1 = s.y + NODE_H / 2;
-    const x2 = d.x + NODE_W / 2, y2 = d.y + NODE_H / 2;
-    // shorten to node borders approximately
-    const dx = x2 - x1, dy = y2 - y1;
-    const len = Math.hypot(dx, dy) || 1;
-    const trimS = Math.min(len / 2 - 4, Math.abs(dx) > Math.abs(dy) ? NODE_W / 2 : NODE_H / 2);
-    const trimD = trimS + 8;
-    const sx = x1 + dx / len * trimS, sy = y1 + dy / len * trimS;
-    const ex = x2 - dx / len * trimD, ey = y2 - dy / len * trimD;
-    parts.push(`<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
-    const mx = (sx + ex) / 2, my = (sy + ey) / 2;
+    let points = (edgePaths && edgePaths.get(rel.id)) || [
+      { x: s.x + NODE_W / 2, y: s.y + NODE_H / 2 },
+      { x: d.x + NODE_W / 2, y: d.y + NODE_H / 2 },
+    ];
+    // trim ends to node borders approximately
+    const trim = (from, to, amount) => {
+      const dx = to.x - from.x, dy = to.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const t = Math.min(amount, len / 2 - 2) / len;
+      return { x: from.x + dx * t, y: from.y + dy * t };
+    };
+    if (points.length >= 2) {
+      const first = points[0], second = points[1];
+      const last = points[points.length - 1], prev = points[points.length - 2];
+      const trimS = Math.abs(second.x - first.x) > Math.abs(second.y - first.y) ? NODE_W / 2 : NODE_H / 2;
+      const trimD = (Math.abs(last.x - prev.x) > Math.abs(last.y - prev.y) ? NODE_W / 2 : NODE_H / 2) + 8;
+      points = [trim(first, second, trimS), ...points.slice(1, -1), trim(last, prev, trimD)];
+    }
+    const pointsAttr = points.map(p => `${Math.round(p.x)},${Math.round(p.y)}`).join(' ');
+    parts.push(`<polyline points="${pointsAttr}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
+    // label at the middle of the routed path
+    let total = 0;
+    const segments = [];
+    for (let i = 1; i < points.length; i++) {
+      const len = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+      segments.push(len); total += len;
+    }
+    let mx = points[0].x, my = points[0].y, remaining = total / 2;
+    for (let i = 1; i < points.length; i++) {
+      if (remaining <= segments[i - 1]) {
+        const t = segments[i - 1] ? remaining / segments[i - 1] : 0;
+        mx = points[i - 1].x + (points[i].x - points[i - 1].x) * t;
+        my = points[i - 1].y + (points[i].y - points[i - 1].y) * t;
+        break;
+      }
+      remaining -= segments[i - 1];
+      mx = points[i].x; my = points[i].y;
+    }
     const label = rel.order ? `${rel.order}. ${rel.description}` : rel.description;
     if (label) {
       const lines = wrap(label, 30);
