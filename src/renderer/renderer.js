@@ -71,7 +71,10 @@ function showView() {
   $('diagram').innerHTML = view ? view.svg : '<p style="color:#556;padding:20px">Přidej do DSL sekci views.</p>';
   applyZoom();
 }
-function applyZoom() { $('diagram').style.transform = `scale(${zoom})`; }
+function applyZoom() {
+  $('diagram').style.transform = `scale(${zoom})`;
+  $('zoom-level').textContent = `${Math.round(zoom * 100)} %`;
+}
 function zoomFit() {
   const svg = $('diagram').querySelector('svg');
   if (!svg) return;
@@ -88,7 +91,7 @@ function scheduleParse() {
   parseTimer = setTimeout(parse, 350);
 }
 editor.addEventListener('input', scheduleParse);
-$('view-select').addEventListener('change', (e) => { currentViewKey = e.target.value; showView(); zoomFit(); });
+$('view-select').addEventListener('change', (e) => { currentViewKey = e.target.value; showView(); zoomFit(); renderFileTree(); });
 $('btn-zoom-in').addEventListener('click', () => { zoom = Math.min(zoom * 1.2, 4); applyZoom(); });
 $('btn-zoom-out').addEventListener('click', () => { zoom = Math.max(zoom / 1.2, 0.1); applyZoom(); });
 $('btn-zoom-fit').addEventListener('click', zoomFit);
@@ -163,6 +166,108 @@ $('export-select').addEventListener('change', (e) => {
   doExport(format);
 });
 
+// ------------------------------------------------------------- folder
+let folderData = null;
+
+function renderFileTree() {
+  const tree = $('file-tree');
+  const query = $('folder-search').value.trim().toLowerCase();
+  if (!folderData) { tree.innerHTML = ''; return; }
+  const parts = [];
+  let lastDir = null;
+  for (const file of folderData.files) {
+    const fileMatches = !query ||
+      file.relativePath.toLowerCase().includes(query) ||
+      (file.workspaceName || '').toLowerCase().includes(query);
+    const matchingViews = file.views.filter(v =>
+      !query || fileMatches || v.title.toLowerCase().includes(query) || v.key.toLowerCase().includes(query));
+    if (!fileMatches && !matchingViews.length) continue;
+    if (file.directory !== lastDir) {
+      lastDir = file.directory;
+      parts.push(`<div class="tree-dir">${escapeHtml(file.directory || folderData.root.split(/[\\/]/).pop())}</div>`);
+    }
+    const isActive = currentFile === file.filePath;
+    parts.push(`<button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
+      ${escapeHtml(file.name)}
+      ${file.workspaceName ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
+      ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
+    </button>`);
+    if (matchingViews.length) {
+      parts.push('<div class="tree-views">' + matchingViews.map(v =>
+        `<button class="tree-view${isActive && currentViewKey === v.key ? ' active' : ''}"
+           data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
+           title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`).join('') + '</div>');
+    }
+  }
+  tree.innerHTML = parts.length ? parts.join('')
+    : '<div class="tree-dir">Žádné .dsl soubory</div>';
+  tree.querySelectorAll('[data-file]').forEach(btn => {
+    btn.addEventListener('click', () => openFolderFile(btn.dataset.file, btn.dataset.view || null));
+  });
+}
+
+async function openFolderFile(filePath, viewKey) {
+  try {
+    const file = await window.api.readFolderFile(filePath);
+    currentFile = file.filePath;
+    editor.value = file.content;
+    $('file-name').textContent = file.filePath;
+    setDirty(false);
+    if (viewKey) currentViewKey = viewKey;
+    await parse();
+    zoomFit();
+    renderFileTree();
+  } catch (e) {
+    setStatus(`<span class="err">Nelze otevřít soubor: ${escapeHtml(e.message)}</span>`);
+  }
+}
+
+async function openFolder() {
+  const data = await window.api.openFolder();
+  if (!data) return;
+  folderData = data;
+  $('sidebar').hidden = false;
+  $('folder-name').textContent = data.root;
+  $('folder-name').title = data.root;
+  renderFileTree();
+  setStatus(`Složka ${escapeHtml(data.root)}: ${data.files.length} DSL souborů.`);
+  const first = data.files.find(f => f.name.toLowerCase() === 'workspace.dsl' && !f.directory)
+    || data.files[0];
+  if (first) openFolderFile(first.filePath, null);
+}
+$('btn-open-folder').addEventListener('click', openFolder);
+$('btn-rescan').addEventListener('click', async () => {
+  const data = await window.api.rescanFolder();
+  if (data) { folderData = data; renderFileTree(); setStatus(`Složka znovu načtena: ${data.files.length} DSL souborů.`); }
+});
+$('btn-close-folder').addEventListener('click', () => {
+  folderData = null;
+  $('sidebar').hidden = true;
+});
+$('folder-search').addEventListener('input', renderFileTree);
+
+// pan by dragging + ctrl/wheel zoom directly in the diagram
+(() => {
+  const viewport = $('diagram-viewport');
+  let dragging = null;
+  viewport.addEventListener('mousedown', (e) => {
+    if (e.target.closest('#zoom-controls')) return;
+    dragging = { x: e.clientX, y: e.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    viewport.scrollLeft = dragging.left - (e.clientX - dragging.x);
+    viewport.scrollTop = dragging.top - (e.clientY - dragging.y);
+  });
+  document.addEventListener('mouseup', () => { dragging = null; });
+  viewport.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    zoom = Math.min(4, Math.max(0.1, zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+    applyZoom();
+  }, { passive: false });
+})();
+
 // ------------------------------------------------------------- updates
 let updateAvailable = false;
 function showUpdateBanner(text, canInstall) {
@@ -206,6 +311,7 @@ $('btn-install-update').addEventListener('click', async () => {
 
 window.api.onMenu((action) => {
   if (action === 'open') open();
+  else if (action === 'open-folder') openFolder();
   else if (action === 'save') save(false);
   else if (action === 'save-as') save(true);
   else if (action.startsWith('example:')) {

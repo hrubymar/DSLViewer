@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const updater = require('./updater');
+const { scanFolder, isInsideFolder } = require('./folder');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseDsl } = require('../core/parser');
@@ -58,6 +59,7 @@ function createWindow() {
       label: 'Soubor',
       submenu: [
         { label: 'Otevřít DSL…', accelerator: 'CmdOrCtrl+O', click: send('open') },
+        { label: 'Otevřít složku…', accelerator: 'CmdOrCtrl+Shift+O', click: send('open-folder') },
         { label: 'Uložit', accelerator: 'CmdOrCtrl+S', click: send('save') },
         { label: 'Uložit jako…', accelerator: 'CmdOrCtrl+Shift+S', click: send('save-as') },
         { type: 'separator' },
@@ -111,6 +113,30 @@ ipcMain.handle('open-file', async () => {
   });
   if (canceled || !filePaths.length) return null;
   const filePath = filePaths[0];
+  return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+});
+
+let openedFolderRoot = null;
+
+ipcMain.handle('open-folder', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Otevřít složku s DSL soubory',
+    properties: ['openDirectory'],
+  });
+  if (canceled || !filePaths.length) return null;
+  openedFolderRoot = filePaths[0];
+  return scanFolder(openedFolderRoot);
+});
+
+ipcMain.handle('rescan-folder', () => {
+  if (!openedFolderRoot) return null;
+  return scanFolder(openedFolderRoot);
+});
+
+ipcMain.handle('read-folder-file', (_event, filePath) => {
+  if (!openedFolderRoot || !isInsideFolder(openedFolderRoot, filePath)) {
+    throw new Error('Soubor není uvnitř otevřené složky.');
+  }
   return { filePath, content: fs.readFileSync(filePath, 'utf8') };
 });
 

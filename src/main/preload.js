@@ -4,6 +4,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   parse: (source, filePath) => ipcRenderer.invoke('parse', source, filePath),
   openFile: () => ipcRenderer.invoke('open-file'),
+  openFolder: () => ipcRenderer.invoke('open-folder'),
+  rescanFolder: () => ipcRenderer.invoke('rescan-folder'),
+  readFolderFile: (filePath) => ipcRenderer.invoke('read-folder-file', filePath),
   saveFile: (filePath, content) => ipcRenderer.invoke('save-file', filePath, content),
   exportDiagram: (format, source, filePath, viewKey) =>
     ipcRenderer.invoke('export', format, source, filePath, viewKey),

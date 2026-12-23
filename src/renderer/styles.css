@@ -60,3 +60,50 @@ footer .err { color: #ff8a8a; }
 #update-banner[hidden] { display: none; }
 #update-banner button { background: #1d5a8f; border-color: #2f7ab8; }
 #btn-install-update { font-weight: 600; }
+
+#sidebar {
+  width: 280px; min-width: 200px; display: flex; flex-direction: column;
+  background: #171d28; border-right: 1px solid #2c3647;
+}
+#sidebar[hidden] { display: none; }
+.sidebar-title { display: flex; align-items: center; gap: 6px; }
+.sidebar-title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-title button { padding: 2px 8px; }
+#folder-search {
+  margin: 8px; padding: 6px 10px; border-radius: 6px;
+  border: 1px solid #3a4a66; background: #10151f; color: #e8ecf3; font-size: 13px;
+}
+#file-tree { flex: 1; overflow: auto; padding: 2px 6px 12px; font-size: 13px; }
+.tree-dir { color: #7d8fa9; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; margin: 12px 6px 4px; }
+.tree-file {
+  display: block; width: 100%; text-align: left; background: transparent; border: 0;
+  padding: 5px 8px; border-radius: 6px; color: #e8ecf3; cursor: pointer;
+}
+.tree-file:hover { background: #243046; }
+.tree-file.active { background: #1d5a8f; }
+.tree-file .ws-name { color: #9fb0c7; font-size: 12px; display: block; }
+.tree-file.active .ws-name { color: #cfe6ff; }
+.tree-file .file-error { color: #ff8a8a; font-size: 12px; display: block; }
+.tree-views { margin: 0 0 6px 18px; border-left: 1px solid #2c3647; }
+.tree-view {
+  display: block; width: 100%; text-align: left; background: transparent; border: 0;
+  padding: 3px 8px; border-radius: 6px; color: #b9c8dc; cursor: pointer; font-size: 12.5px;
+}
+.tree-view:hover { background: #243046; color: #fff; }
+.tree-view.active { color: #5ea9e6; font-weight: 600; }
+.diagram-pane { position: relative; }
+#zoom-controls {
+  position: absolute; right: 14px; bottom: 14px;
+  display: flex; align-items: center; gap: 4px; z-index: 5;
+  background: rgba(20,26,36,.92); border: 1px solid #3a4a66; border-radius: 10px;
+  padding: 4px; box-shadow: 0 4px 16px rgba(10,20,40,.35);
+}
+#zoom-controls button {
+  min-width: 34px; height: 32px; padding: 0 10px; font-size: 16px;
+  background: transparent; border: 0; color: #e8ecf3; border-radius: 7px; cursor: pointer;
+}
+#zoom-controls button:hover { background: #2d3d5c; }
+#btn-zoom-fit { font-size: 13px !important; font-weight: 600; }
+#zoom-level { color: #9fb0c7; font-size: 12px; min-width: 44px; text-align: center; }
+#diagram { cursor: grab; }
+#diagram:active { cursor: grabbing; }

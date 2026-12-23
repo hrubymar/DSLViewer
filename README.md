@@ -66,6 +66,14 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   zoom/fit, panel nálezů, otevření/uložení DSL, export SVG/PNG/Mermaid/
   PlantUML/DOT/JSON/DSL, příklady, rozpracovaný dokument se drží v localStorage.
   `contextIsolation` + sandbox, renderer nemá Node.
+- **Načtení celé složky** (od 0.3.0, jako Structurizr local): tlačítko
+  **Otevřít složku** rekurzivně najde všechny `.dsl` soubory (kromě
+  `node_modules`/`.git`/`dist`), v postranním panelu je strom souborů
+  seskupených podle adresářů (`workspace.dsl` první) a pod každým souborem
+  jeho pohledy — kliknutím se soubor otevře rovnou na daném pohledu.
+  Panel má hledání a tlačítko pro znovu načtení složky.
+- **Ovládání diagramu přímo v pohledu** (od 0.3.0): plovoucí `−` / procenta /
+  `+` / `Fit` vpravo dole, zoom Ctrl+kolečkem a posun tažením myši.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor
