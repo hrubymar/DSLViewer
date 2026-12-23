@@ -1,5 +1,8 @@
 workspace "Big Bank plc" "Zkrácený příklad podle oficiálního Big Bank plc workspace." {
 
+    !docs big-bank/docs
+    !decisions big-bank/decisions
+
     model {
         customer = person "Personal Banking Customer" "A customer of the bank, with personal bank accounts." "Customer"
 
