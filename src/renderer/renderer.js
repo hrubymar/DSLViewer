@@ -866,7 +866,7 @@ function renderFileTree() {
   const tree = $('file-tree');
   const query = $('folder-search').value.trim().toLowerCase();
   if (!folderData) {
-    tree.innerHTML = '<div class="tree-dir">Žádná složka není otevřená. Použij „Otevřít složku“.</div>';
+    tree.innerHTML = `<div class="tree-dir">${t('noFolder')}</div>`;
     return;
   }
   const parts = [];
@@ -875,11 +875,7 @@ function renderFileTree() {
     const fileMatches = !query ||
       file.relativePath.toLowerCase().includes(query) ||
       (file.workspaceName || '').toLowerCase().includes(query);
-    const matchingViews = file.views.filter(v =>
-      !query || fileMatches || v.title.toLowerCase().includes(query) || v.key.toLowerCase().includes(query));
-    const isActiveFile = currentFile === file.filePath;
-    if (!fileMatches && !matchingViews.length &&
-        !(isActiveFile && modelMatchesQuery(query))) continue;
+    if (!fileMatches) continue;
     const dirKey = file.directory || '';
     if (file.directory !== lastDir) {
       lastDir = file.directory;
@@ -889,10 +885,7 @@ function renderFileTree() {
     }
     if (!query && collapsedDirs.has(dirKey)) continue;
     const isActive = currentFile === file.filePath;
-    const fileCollapsed = !query && collapsedFiles.has(file.filePath);
     parts.push(`<div class="tree-file-row">
-      <button class="tree-caret" data-caret="${escapeHtml(file.filePath)}"
-        title="Sbalit/rozbalit pohledy">${matchingViews.length ? (fileCollapsed ? '▸' : '▾') : '·'}</button>
       <button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
         ${escapeHtml(file.name)}${file.isFragment ? ' <span class="ws-name">(include)</span>' : ''}
         ${file.workspaceName && !file.isFragment ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
@@ -900,17 +893,9 @@ function renderFileTree() {
         ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
       </button>
     </div>`);
-    if (isActive && (!fileCollapsed || query)) {
-      parts.push(renderModelSections(file, matchingViews, query));
-    } else if (matchingViews.length && !fileCollapsed) {
-      parts.push('<div class="tree-views">' + matchingViews.map(v =>
-        `<button class="tree-view${isActive && currentViewKey === v.key ? ' active' : ''}"
-           data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
-           title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`).join('') + '</div>');
-    }
   }
   tree.innerHTML = parts.length ? parts.join('')
-    : '<div class="tree-dir">Žádné .dsl soubory</div>';
+    : `<div class="tree-dir">${t('noDslFiles')}</div>`;
   tree.querySelectorAll('[data-file]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (btn.dataset.panelView) {
