@@ -27,7 +27,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DSLViewer-${{ matrix.os }}
-          path: dist/*
+          path: |
+            dist/*.AppImage
+            dist/*.exe
+            dist/*.dmg
           if-no-files-found: error
 
   build-mac:
@@ -47,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DSLViewer-macos-latest
-          path: dist/*
+          path: dist/*.dmg
           if-no-files-found: error
 
   release:
@@ -65,9 +68,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
+          mapfile -t FILES < <(find artifacts -maxdepth 1 -type f)
+          echo "Release assets: ${FILES[*]}"
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "Release v$VERSION already exists, uploading assets"
-            gh release upload "v$VERSION" artifacts/* --clobber
+            gh release upload "v$VERSION" "${FILES[@]}" --clobber
           else
-            gh release create "v$VERSION" artifacts/* --title "DSLViewer $VERSION" --generate-notes
+            gh release create "v$VERSION" "${FILES[@]}" --title "DSLViewer $VERSION" --generate-notes
           fi
