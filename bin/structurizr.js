@@ -39,7 +39,7 @@ async function apiCommand(command, api, file, ws) {
   return 0;
 }
 
-function main(argv) {
+async function main(argv) {
   const [command, file, ...rest] = argv;
   if (!command || !file || command === 'help' || command === '--help') {
     console.log('Použití: structurizr <validate|inspect|export|list|merge|push|pull|lock|unlock|components> <soubor.dsl|adresář> [-format …|staticsite] [-output adresář] [-id N -key K -secret S -url URL -branch B]');
@@ -115,16 +115,21 @@ function main(argv) {
     const formatName = (argValue(rest, '-format') || argValue(rest, '--format') || 'mermaid').toLowerCase();
     if (formatName === 'staticsite' || formatName === 'static-site') {
       const outputDir = argValue(rest, '-output') || argValue(rest, '--output') || 'static-site';
-      for (const f of exportStaticSite(ws, outputDir)) console.log(path.join(outputDir, f));
+      for (const f of await exportStaticSite(ws, outputDir)) console.log(path.join(outputDir, f));
       return 0;
     }
     const format = FORMATS[formatName];
     if (!format) { console.error(`Neznámý formát: ${formatName}`); return 1; }
     const outputDir = argValue(rest, '-output') || argValue(rest, '--output');
     const base = path.basename(file).replace(/\.dsl$/i, '');
-    const outputs = format.perView
-      ? ws.views.map(v => ({ name: `${base}-${v.key}.${format.ext}`, content: format.fn(ws, v) }))
-      : [{ name: `${base}.${format.ext}`, content: format.fn(ws) }];
+    const outputs = [];
+    if (format.perView) {
+      for (const v of ws.views) {
+        outputs.push({ name: `${base}-${v.key}.${format.ext}`, content: await format.fn(ws, v) });
+      }
+    } else {
+      outputs.push({ name: `${base}.${format.ext}`, content: await format.fn(ws) });
+    }
     for (const out of outputs) {
       if (outputDir) {
         fs.mkdirSync(outputDir, { recursive: true });

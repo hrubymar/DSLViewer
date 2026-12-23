@@ -10,7 +10,9 @@
       "src/**/*",
       "bin/**/*",
       "examples/**/*",
-      "package.json"
+      "package.json",
+      "node_modules/elkjs/**/*",
+      "THIRD-PARTY-NOTICES.md"
     ],
     "linux": {
       "category": "Development",
@@ -39,7 +41,7 @@
       }
     ]
   },
-  "description": "DSLViewer - prohl\u00ed\u017ee\u010d a editor Structurizr DSL (C4 model) v Node.js a Electronu",
+  "description": "DSLViewer - prohlížeč a editor Structurizr DSL (C4 model) v Node.js a Electronu",
   "devDependencies": {
     "electron": "^35.0.0",
     "electron-builder": "^26.0.0"
@@ -59,5 +61,8 @@
     "start": "electron .",
     "test": "node --test \"test/*.test.js\""
   },
-  "version": "0.19.0"
+  "version": "0.20.0",
+  "dependencies": {
+    "elkjs": "0.12.2"
+  }
 }

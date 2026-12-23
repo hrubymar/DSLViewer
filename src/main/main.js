@@ -12,7 +12,7 @@ const { FORMATS } = require('../core/exporters');
 
 let mainWindow = null;
 
-function summarize(workspace, manualLayouts, onlyViewKey) {
+async function summarize(workspace, manualLayouts, onlyViewKey) {
   // A file without views still deserves a diagram: synthesize one with
   // all elements and dashed parent (containment) links.
   if (!workspace.views.length && workspace.model.elements.length) {
@@ -41,7 +41,7 @@ function summarize(workspace, manualLayouts, onlyViewKey) {
         id: r.id, sourceId: r.sourceId, destinationId: r.destinationId, description: r.description,
       })),
     },
-    views: workspace.views.map((view, index) => {
+    views: await Promise.all(workspace.views.map(async (view, index) => {
       let memberElements = [], memberRelationships = [];
       try {
         const resolved = resolveView(workspace, view);
@@ -53,11 +53,11 @@ function summarize(workspace, manualLayouts, onlyViewKey) {
       type: view.type,
       title: view.title,
       svg: (onlyViewKey ? view.key === onlyViewKey : index === 0)
-        ? renderSvg(workspace, view, resolveView(workspace, view), manualLayouts && manualLayouts[view.key])
+        ? await renderSvg(workspace, view, resolveView(workspace, view), manualLayouts && manualLayouts[view.key])
         : null,
       memberElements, memberRelationships,
       };
-    }),
+    })),
   };
 }
 
@@ -134,9 +134,9 @@ function createWindow() {
   ]));
 }
 
-ipcMain.handle('parse', (_event, source, filePath, manualLayouts, onlyViewKey) => {
+ipcMain.handle('parse', async (_event, source, filePath, manualLayouts, onlyViewKey) => {
   try {
-    return { ok: true, result: summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey) };
+    return { ok: true, result: await summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey) };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -226,7 +226,7 @@ ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey) =
   const workspace = parseWorkspaceSource(source, filePath);
   const view = workspace.views.find(v => v.key === viewKey) || workspace.views[0];
   if (format.perView && !view) throw new Error('Workspace nemá žádný pohled k exportu.');
-  const content = format.fn(workspace, view);
+  const content = await format.fn(workspace, view);
   const base = filePath ? path.basename(filePath).replace(/\.dsl$/i, '') : 'workspace';
   const defaultName = format.perView ? `${base}-${view.key}.${format.ext}` : `${base}.${format.ext}`;
   const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {

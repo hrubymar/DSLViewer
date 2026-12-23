@@ -13,7 +13,7 @@ const page = (title, body) => `<!DOCTYPE html>
 a{color:#1168bd}nav{margin-bottom:1rem}svg{max-width:100%;height:auto;border:1px solid #d3dbe6}</style>
 </head><body>${body}</body></html>`;
 
-function exportStaticSite(workspace, outputDir) {
+async function exportStaticSite(workspace, outputDir) {
   fs.mkdirSync(outputDir, { recursive: true });
   const written = [];
   const viewLinks = workspace.views.map(v =>
@@ -32,7 +32,7 @@ function exportStaticSite(workspace, outputDir) {
   fs.writeFileSync(path.join(outputDir, 'index.html'), index);
   written.push('index.html');
   for (const view of workspace.views) {
-    const svg = renderSvg(workspace, view, resolveView(workspace, view));
+    const svg = await renderSvg(workspace, view, resolveView(workspace, view));
     const html = page(view.title || view.key,
       `<nav><a href="index.html">← ${esc(workspace.name)}</a></nav>
        <h1>${esc(view.title || view.key)}</h1>${svg}`);

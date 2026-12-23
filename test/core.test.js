@@ -89,7 +89,7 @@ test('!include uses the resolver', () => {
   assert.strictEqual(ws.model.elements.length, 1);
 });
 
-test('exporters produce output', () => {
+test('exporters produce output', async () => {
   const ws = parseDsl(example('big-bank.dsl'));
   const view = ws.views.find(v => v.key === 'Containers');
   assert.match(exportMermaid(ws, view), /flowchart/);
@@ -97,7 +97,7 @@ test('exporters produce output', () => {
   assert.match(exportPlantUml(ws, view), /@startuml/);
   assert.match(exportPlantUml(ws, view), /Container\(/);
   assert.match(exportDot(ws, view), /digraph/);
-  const svg = renderSvg(ws, view, resolveView(ws, view));
+  const svg = await renderSvg(ws, view, resolveView(ws, view));
   assert.match(svg, /<svg/);
   assert.match(svg, /Internet Banking System/);
   const json = toStructurizrJson(ws);
@@ -250,7 +250,7 @@ test('phase 4: !docs and !decisions import, expanded inspection', () => {
   assert.ok(empty.some(v => /žádný pohled/.test(v.message)));
 });
 
-test('phase 6: manual layout positions override automatic layout', () => {
+test('phase 6: manual layout positions override automatic layout', async () => {
   const { renderSvg } = require('../src/core/layout');
   const { resolveView } = require('../src/core/workspace');
   const ws = parseDsl(`workspace "W" {
@@ -258,7 +258,7 @@ test('phase 6: manual layout positions override automatic layout', () => {
     views { systemContext sys "Context" { include * } }
   }`);
   const view = ws.views[0];
-  const svg = renderSvg(ws, view, resolveView(ws, view), { user: { x: 900, y: 700 } });
+  const svg = await renderSvg(ws, view, resolveView(ws, view), { user: { x: 900, y: 700 } });
   assert.match(svg, /data-id="user" data-x="900" data-y="700"/);
 });
 
@@ -306,12 +306,12 @@ test('phase 7: API client signs requests with HMAC', async () => {
   assert.ok(seen.opts.headers.Nonce);
 });
 
-test('phase 8: static site export writes index and view pages', () => {
+test('phase 8: static site export writes index and view pages', async () => {
   const { exportStaticSite } = require('../src/core/staticsite');
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-site-'));
   const ws = parseDsl('workspace "T" { model { a = softwareSystem "A" } views { systemLandscape { include * } } }');
-  const written = exportStaticSite(ws, dir);
+  const written = await exportStaticSite(ws, dir);
   assert.ok(written.includes('index.html'));
   assert.ok(fs.readFileSync(path.join(dir, written[1]), 'utf8').includes('<svg'));
 });

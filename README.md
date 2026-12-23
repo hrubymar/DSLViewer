@@ -58,8 +58,9 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   `styles` (element/relationship), `themes`, `branding`.
   Vztahy se v pohledech mapují na viditelné předky (container vztah se
   v system context ukáže jako vztah systémů) jako v originále.
-- **Diagram**: vlastní SVG renderer s vrstveným layoutem, hranicí systému,
-  vnořenými deployment nody, styly podle tagů, tvary Person/Cylinder.
+- **Diagram**: vlastní SVG renderer, layout a ortogonální routing hran
+  počítá ELK (Eclipse Layout Kernel, viz níže), hranice systému,
+  vnořené deployment nody, styly podle tagů, tvary Person/Cylinder.
 - **Inspekce**: podmnožina pravidel ze `structurizr-inspection`
   (chybějící popisy/technologie, neznámé reference, osamocené prvky…).
 - **Electron UI**: editor s čísly řádků, živé parsování, přepínání pohledů,
@@ -96,10 +97,14 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   tlačítkem Panel nebo Ctrl+B, strom souborů a pohledů je sbalitelný;
   prvky diagramu jdou přetahovat myší a pozice se pamatuje per pohled
   (Reset layoutu v ovládání diagramu).
-- **Automatický layout** (0.8.0): vrstvený Sugiyama algoritmus
-  napodobující Graphviz `dot`, který používá originál — minimalizace
-  křížení hran, dummy uzly a polyline routing, respektuje
-  `autoLayout` směr i rank/node separation z DSL.
+- **Automatický layout** (0.8.0, od 0.20.0 ELK): layout a routing hran
+  počítá Eclipse Layout Kernel (elkjs, layered algoritmus, ortogonální
+  hrany se zaoblenými ohyby). Popisky hran dostává ELK s reálnými
+  rozměry, takže je umisťuje bez překryvů; hranice systému je vnořený
+  uzel hierarchie. Respektuje `autoLayout` směr i rank/node separation
+  z DSL. Původní vlastní Sugiyama layout zůstává jen jako fallback při
+  selhání ELK; deployment pohledy a ruční rozmístění mají vlastní
+  routing. Plátno SVG se ořezává na skutečný obsah diagramu.
 - **Grafika a editor** (0.9.0): ikony podle typu prvku (osoba, systém,
   kontejner, komponenta, databáze, deployment…), stíny; kliknutí na
   prvek v grafu zvýrazní navázané prvky a spojnice a ostatní ztlumí.
@@ -208,7 +213,9 @@ docs/ANALYSIS.md        analýza původního Java repa + roadmapa
 
 ## Licence
 
-Apache-2.0, stejně jako originál. Původní projekt:
+Apache-2.0, stejně jako originál. Součástí distribuce je nezměněný
+elkjs 0.12.2 (Eclipse Layout Kernel) pod licencí EPL-2.0 — podrobnosti
+a plný text licence jsou v [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Původní projekt:
 © Simon Brown a přispěvatelé, https://github.com/structurizr/structurizr.
 Tenhle přepis je odvozené dílo; změny oproti originálu jsou popsané výše
 a v analýze. Název Structurizr je ochranná známka původního autora —
