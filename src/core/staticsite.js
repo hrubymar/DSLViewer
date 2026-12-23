@@ -6,7 +6,7 @@ const path = require('node:path');
 const { resolveView } = require('./workspace');
 const { renderSvg } = require('./layout');
 
-const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const { esc } = require('./text');
 const page = (title, body) => `<!DOCTYPE html>
 <html lang="cs"><head><meta charset="utf-8"><title>${esc(title)}</title>
 <style>body{font-family:system-ui,sans-serif;margin:2rem;color:#1c2735;background:#fff}

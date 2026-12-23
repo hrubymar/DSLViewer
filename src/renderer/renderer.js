@@ -279,12 +279,12 @@ function setLineDiagnostics(warnings, errorText) {
   updateHighlight();
 }
 
-function updateLineNumbers() {
-  renderGutter();
-}
 editor.addEventListener('scroll', () => {
+  // only sync positions; re-highlighting the whole file on scroll was
+  // the main source of editor jank on large workspaces
   $('gutter').scrollTop = editor.scrollTop;
-  updateHighlight();
+  $('highlight').scrollTop = editor.scrollTop;
+  $('highlight').scrollLeft = editor.scrollLeft;
 });
 editor.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') {
@@ -300,7 +300,7 @@ editor.addEventListener('keydown', (e) => {
 let parseSeq = 0;
 async function parse() {
   const seq = ++parseSeq;
-  updateLineNumbers();
+  renderGutter();
   updateHighlight();
   const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
   if (seq !== parseSeq) return; // a newer parse superseded this one

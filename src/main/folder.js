@@ -45,52 +45,67 @@ function findDslFiles(root) {
 /**
  * Scan a folder: every .dsl file with its workspace name and views,
  * so the UI can show a browsable tree without opening each file.
+ * Async with periodic yields so the main process stays responsive,
+ * and per-file results cached by mtime+size so rescans are cheap.
  */
-function scanFolder(root) {
-  const files = findDslFiles(root).map((filePath) => {
-    const relativePath = path.relative(root, filePath);
-    const entry = {
-      filePath,
-      relativePath,
-      directory: path.dirname(relativePath) === '.' ? '' : path.dirname(relativePath),
-      name: path.basename(filePath),
-      workspaceName: '',
-      views: [],
-      error: null,
-    };
-    try {
-      const source = fs.readFileSync(filePath, 'utf8');
-      const workspace = parseWorkspaceSource(source, filePath);
-      entry.workspaceName = workspace.name;
-      entry.views = workspace.views.map(v => ({ key: v.key, title: v.title, type: v.type }));
-      entry.elements = workspace.model.elements.length;
-    } catch (e) {
-      entry.error = e.message;
+const scanCache = new Map();
+
+async function scanFolder(root) {
+  const paths = findDslFiles(root);
+  const files = [];
+  for (let i = 0; i < paths.length; i++) {
+    const filePath = paths[i];
+    let stat = null;
+    try { stat = fs.statSync(filePath); } catch {}
+    const cacheKey = stat ? `${filePath}:${stat.mtimeMs}:${stat.size}` : null;
+    let entry = cacheKey ? scanCache.get(cacheKey) : null;
+    if (!entry) {
+      const relativePath = path.relative(root, filePath);
+      entry = {
+        filePath,
+        relativePath,
+        directory: path.dirname(relativePath) === '.' ? '' : path.dirname(relativePath),
+        name: path.basename(filePath),
+        workspaceName: '',
+        views: [],
+        error: null,
+        source: '',
+      };
+      try {
+        entry.source = fs.readFileSync(filePath, 'utf8');
+        const workspace = parseWorkspaceSource(entry.source, filePath);
+        entry.workspaceName = workspace.name;
+        entry.views = workspace.views.map(v => ({ key: v.key, title: v.title, type: v.type }));
+        entry.elements = workspace.model.elements.length;
+      } catch (e) {
+        entry.error = e.message;
+      }
+      if (cacheKey) scanCache.set(cacheKey, entry);
     }
-    return entry;
-  });
+    files.push({ ...entry, includedBy: [] });
+    if (i % 20 === 19) await new Promise(r => setImmediate(r));
+  }
   // Mark files that another file in the folder includes, so the tree can
   // label model fragments instead of presenting them as standalone workspaces.
   const byPath = new Map(files.map(f => [path.resolve(f.filePath), f]));
   for (const file of files) {
-    file.includedBy = [];
-  }
-  for (const file of files) {
-    let source = '';
-    try { source = fs.readFileSync(file.filePath, 'utf8'); } catch { continue; }
-    for (const match of source.matchAll(/^\s*!include\s+(?:"([^"]+)"|(\S+))/gim)) {
+    for (const match of file.source.matchAll(/^\s*!include\s+(?:"([^"]+)"|(\S+))/gim)) {
       const target = path.resolve(path.dirname(file.filePath), match[1] || match[2]);
       const direct = byPath.get(target);
-      if (direct && direct !== file) direct.includedBy.push(file.relativePath);
+      if (direct && direct !== file) {
+        if (!direct.includedBy.includes(file.relativePath)) direct.includedBy.push(file.relativePath);
+        continue;
+      }
+      // directory include: prefix match on resolved paths (no realpath per pair)
+      const prefix = target + path.sep;
       for (const candidate of files) {
-        if (candidate !== file && isInsideFolder(target, candidate.filePath) &&
+        if (candidate !== file && path.resolve(candidate.filePath).startsWith(prefix) &&
             !candidate.includedBy.includes(file.relativePath)) {
           candidate.includedBy.push(file.relativePath);
         }
       }
     }
-  }
-  for (const file of files) {
+    delete file.source;
     file.isFragment = file.includedBy.length > 0 && file.views.length === 0;
   }
   return { root, files };

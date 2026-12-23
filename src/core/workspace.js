@@ -1,11 +1,27 @@
 'use strict';
 /** View resolution, inspection and Structurizr JSON export. */
 
+const indexCache = new WeakMap();
 function indexElements(workspace) {
-  return new Map(workspace.model.elements.map(e => [e.id, e]));
+  let index = indexCache.get(workspace);
+  if (!index || index.size !== workspace.model.elements.length) {
+    index = new Map(workspace.model.elements.map(e => [e.id, e]));
+    indexCache.set(workspace, index);
+  }
+  return index;
 }
+const childrenCache = new WeakMap();
 function childrenOf(workspace, id) {
-  return workspace.model.elements.filter(e => e.parentId === id);
+  let byParent = childrenCache.get(workspace);
+  if (!byParent) {
+    byParent = new Map();
+    for (const e of workspace.model.elements) {
+      if (!byParent.has(e.parentId)) byParent.set(e.parentId, []);
+      byParent.get(e.parentId).push(e);
+    }
+    childrenCache.set(workspace, byParent);
+  }
+  return byParent.get(id) || [];
 }
 function ancestorsOf(byId, element) {
   const out = [];

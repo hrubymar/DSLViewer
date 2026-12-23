@@ -3,6 +3,7 @@
 
 const { layeredLayout } = require('./autolayout');
 const { themeStyles } = require('./themes');
+const { esc } = require('./text');
 
 const NODE_W = 260;
 const NODE_H = 130;
@@ -167,10 +168,6 @@ function layoutDeployment(workspace, resolved) {
   return { positions, width: Math.max(800, x + 40), height: maxH + 220, boundaryBox: null, boxes };
 }
 
-function esc(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 function wrap(text, maxChars) {
   const words = String(text || '').split(/\s+/).filter(Boolean);
   const lines = [];

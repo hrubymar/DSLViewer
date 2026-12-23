@@ -12,10 +12,6 @@ const { FORMATS } = require('../core/exporters');
 
 let mainWindow = null;
 
-function parseSource(source, filePath) {
-  return parseWorkspaceSource(source, filePath);
-}
-
 function summarize(workspace, manualLayouts, onlyViewKey) {
   return {
     name: workspace.name,
@@ -110,7 +106,7 @@ function createWindow() {
 
 ipcMain.handle('parse', (_event, source, filePath, manualLayouts, onlyViewKey) => {
   try {
-    return { ok: true, result: summarize(parseSource(source, filePath), manualLayouts, onlyViewKey) };
+    return { ok: true, result: summarize(parseWorkspaceSource(source, filePath), manualLayouts, onlyViewKey) };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -197,7 +193,7 @@ ipcMain.handle('save-file', async (_event, filePath, content) => {
 ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey) => {
   const format = FORMATS[formatName];
   if (!format) throw new Error(`Neznámý formát: ${formatName}`);
-  const workspace = parseSource(source, filePath);
+  const workspace = parseWorkspaceSource(source, filePath);
   const view = workspace.views.find(v => v.key === viewKey) || workspace.views[0];
   if (format.perView && !view) throw new Error('Workspace nemá žádný pohled k exportu.');
   const content = format.fn(workspace, view);

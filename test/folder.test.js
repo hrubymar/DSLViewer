@@ -33,9 +33,9 @@ test('findDslFiles recurses, skips node_modules, workspace.dsl first', () => {
   assert.strictEqual(path.basename(aFiles[0]), 'workspace.dsl');
 });
 
-test('scanFolder returns workspace names and views per file', () => {
+test('scanFolder returns workspace names and views per file', async () => {
   const root = fixture();
-  const { files } = scanFolder(root);
+  const { files } = await scanFolder(root);
   const a = files.find(f => f.relativePath === path.join('system-a', 'workspace.dsl'));
   assert.strictEqual(a.workspaceName, 'A');
   assert.deepStrictEqual(a.views.map(v => v.key), ['Context', 'Landscape']);
@@ -50,7 +50,7 @@ test('isInsideFolder guards path traversal', () => {
   assert.ok(!isInsideFolder(root, root));
 });
 
-test('scanFolder marks included model fragments and counts included elements', () => {
+test('scanFolder marks included model fragments and counts included elements', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-include-'));
   fs.mkdirSync(path.join(root, 'model'), { recursive: true });
   fs.writeFileSync(path.join(root, 'model', 'system.dsl'),
@@ -64,7 +64,7 @@ test('scanFolder marks included model fragments and counts included elements', (
     }
     views { systemContext system "Context" { include * } }
   }`);
-  const { files } = scanFolder(root);
+  const { files } = await scanFolder(root);
   const fragment = files.find(f => f.name === 'system.dsl');
   assert.deepStrictEqual(fragment.includedBy, ['workspace.dsl']);
   assert.strictEqual(fragment.isFragment, true);
