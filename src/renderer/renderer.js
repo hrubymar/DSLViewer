@@ -436,10 +436,13 @@ async function showView() {
   $('diagram').innerHTML = view ? view.svg : '<p style="color:#556;padding:20px">Přidej do DSL sekci views.</p>';
   applyZoom();
   applySelection();
+  recordViewHistory();
+  updateMinimap();
 }
 function applyZoom() {
   $('diagram').style.transform = `scale(${zoom})`;
   $('zoom-level').textContent = `${Math.round(zoom * 100)} %`;
+  updateMinimapViewport();
 }
 function zoomFit() {
   const svg = $('diagram').querySelector('svg');
@@ -630,30 +633,60 @@ function panelHighlights() {
   return hl;
 }
 
-function renderModelSections(file, matchingViews) {
+const PANEL_LIMIT = 200;
+const expandedSections = new Set();
+function modelMatchesQuery(query) {
+  if (!query) return true;
+  return currentModel.elements.some(e =>
+      e.name.toLowerCase().includes(query) || e.id.toLowerCase().includes(query)) ||
+    currentModel.relationships.some(r =>
+      (r.description || '').toLowerCase().includes(query) ||
+      r.sourceId.toLowerCase().includes(query) ||
+      r.destinationId.toLowerCase().includes(query));
+}
+function renderModelSections(file, matchingViews, query) {
   const hl = panelHighlights();
   const nameOf = (id) => (currentModel.elements.find(e => e.id === id) || {}).name || id;
-  const section = (key, label, count, body) => {
-    const collapsed = collapsedSections.has(key);
+  const section = (key, label, shown, total, body) => {
+    const collapsed = collapsedSections.has(key) && !query;
+    const count = shown === total ? `${total}` : `${shown}/${total}`;
     return `<div class="tree-section">
       <button class="tree-section-head" data-section="${key}">${collapsed ? '▸' : '▾'} ${label} <span class="ws-name">(${count})</span></button>
       ${collapsed ? '' : `<div class="tree-section-body">${body}</div>`}
     </div>`;
   };
-  const objects = currentModel.elements.map(e =>
+  const limited = (key, items, render) => {
+    const expanded = expandedSections.has(key);
+    const slice = expanded ? items : items.slice(0, PANEL_LIMIT);
+    let html = slice.map(render).join('');
+    if (!expanded && items.length > PANEL_LIMIT) {
+      html += `<button class="tree-item tree-show-all" data-show-all="${key}">Zobrazit vše (${items.length})</button>`;
+    }
+    return html;
+  };
+  const elements = currentModel.elements.filter(e => !query ||
+    e.name.toLowerCase().includes(query) || e.id.toLowerCase().includes(query) ||
+    (e.type || '').toLowerCase().includes(query));
+  const relationships = currentModel.relationships.filter(r => !query ||
+    nameOf(r.sourceId).toLowerCase().includes(query) ||
+    nameOf(r.destinationId).toLowerCase().includes(query) ||
+    r.sourceId.toLowerCase().includes(query) ||
+    r.destinationId.toLowerCase().includes(query) ||
+    (r.description || '').toLowerCase().includes(query));
+  const objects = limited('objects', elements, e =>
     `<button class="tree-item${hl.elements.has(e.id) ? ' hl-' + hl.elements.get(e.id) : ''}"
-       data-element="${escapeHtml(e.id)}" title="${escapeHtml(e.type)}">${escapeHtml(e.name)}</button>`).join('');
-  const rels = currentModel.relationships.map(r =>
+       data-element="${escapeHtml(e.id)}" title="${escapeHtml(e.id)} · ${escapeHtml(e.type)}">${escapeHtml(e.name)}</button>`);
+  const rels = limited('relationships', relationships, r =>
     `<button class="tree-item${hl.relationships.has(r.id) ? ' hl-related' : ''}"
-       data-relationship="${escapeHtml(r.id)}">${escapeHtml(nameOf(r.sourceId))} → ${escapeHtml(nameOf(r.destinationId))}${r.description ? ` <span class="ws-name">${escapeHtml(r.description)}</span>` : ''}</button>`).join('');
-  const views = matchingViews.map(v =>
+       data-relationship="${escapeHtml(r.id)}">${escapeHtml(nameOf(r.sourceId))} → ${escapeHtml(nameOf(r.destinationId))}${r.description ? ` <span class="ws-name">${escapeHtml(r.description)}</span>` : ''}</button>`);
+  const views = limited('views', matchingViews, v =>
     `<button class="tree-item tree-view${currentViewKey === v.key ? ' active' : ''}${hl.views.has(v.key) ? ' hl-related' : ''}"
        data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
-       data-panel-view="${escapeHtml(v.key)}" title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`).join('');
+       data-panel-view="${escapeHtml(v.key)}" title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`);
   return '<div class="tree-sections">'
-    + section('objects', 'Objekty', currentModel.elements.length, objects)
-    + section('relationships', 'Vazby', currentModel.relationships.length, rels)
-    + section('views', 'Pohledy', matchingViews.length, views)
+    + section('objects', 'Objekty', elements.length, currentModel.elements.length, objects)
+    + section('relationships', 'Vazby', relationships.length, currentModel.relationships.length, rels)
+    + section('views', 'Pohledy', matchingViews.length, currentViews.length, views)
     + '</div>';
 }
 
@@ -672,7 +705,9 @@ function renderFileTree() {
       (file.workspaceName || '').toLowerCase().includes(query);
     const matchingViews = file.views.filter(v =>
       !query || fileMatches || v.title.toLowerCase().includes(query) || v.key.toLowerCase().includes(query));
-    if (!fileMatches && !matchingViews.length) continue;
+    const isActiveFile = currentFile === file.filePath;
+    if (!fileMatches && !matchingViews.length &&
+        !(isActiveFile && modelMatchesQuery(query))) continue;
     const dirKey = file.directory || '';
     if (file.directory !== lastDir) {
       lastDir = file.directory;
@@ -693,8 +728,8 @@ function renderFileTree() {
         ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
       </button>
     </div>`);
-    if (isActive && !fileCollapsed) {
-      parts.push(renderModelSections(file, matchingViews));
+    if (isActive && (!fileCollapsed || query)) {
+      parts.push(renderModelSections(file, matchingViews, query));
     } else if (matchingViews.length && !fileCollapsed) {
       parts.push('<div class="tree-views">' + matchingViews.map(v =>
         `<button class="tree-view${isActive && currentViewKey === v.key ? ' active' : ''}"
@@ -720,9 +755,17 @@ function renderFileTree() {
       renderFileTree();
     });
   });
+  tree.querySelectorAll('[data-show-all]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      expandedSections.add(btn.dataset.showAll);
+      renderFileTree();
+    });
+  });
   tree.querySelectorAll('[data-element]').forEach(btn => {
     btn.addEventListener('click', () => {
       panelSelection = { kind: 'element', id: btn.dataset.element };
+      selectedElementId = btn.dataset.element;
+      applySelection();
       renderFileTree();
     });
   });
@@ -855,7 +898,7 @@ function saveManualPosition(viewKey, elementId, x, y) {
   all[fileKey][viewKey][elementId] = { x: Math.round(x), y: Math.round(y) };
   localStorage.setItem('manualLayouts', JSON.stringify(all));
 }
-$('btn-reset-layout').addEventListener('click', async () => {
+async function resetLayout() {
   let all = {};
   try { all = JSON.parse(localStorage.getItem('manualLayouts') || '{}'); } catch {}
   const fileKey = currentFile || 'draft';
@@ -863,7 +906,8 @@ $('btn-reset-layout').addEventListener('click', async () => {
   localStorage.setItem('manualLayouts', JSON.stringify(all));
   await parse();
   setStatus('Ruční rozmístění pohledu zrušeno, použit automatický layout.');
-});
+}
+$('btn-reset-layout').addEventListener('click', resetLayout);
 (() => {
   let nodeDrag = null;
   $('diagram').addEventListener('mousedown', (e) => {
@@ -1244,6 +1288,209 @@ document.addEventListener('drop', async (e) => {
     setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
   }
 });
+
+// ------------------------------------------------- go to definition
+function findDefinitionLine(id) {
+  const short = String(id).split('.').pop();
+  const escaped = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [
+    new RegExp(`^\\s*${escaped}\\s*=`),
+    new RegExp(`\\b${escaped}\\s*=\\s*(person|softwareSystem|container|component|deploymentNode|infrastructureNode|containerInstance|softwareSystemInstance)\\b`, 'i'),
+  ];
+  const lines = getEditorSource().split('\n');
+  for (const pattern of patterns) {
+    const index = lines.findIndex(line => pattern.test(line));
+    if (index >= 0) return index + 1;
+  }
+  return null;
+}
+function goToDefinition(id) {
+  const line = findDefinitionLine(id);
+  if (!line) {
+    setStatus(`Definice prvku ${escapeHtml(id)} v otevřeném souboru není ` +
+      '(pravděpodobně je z !include nebo jiného souboru).');
+    return false;
+  }
+  if ($('main').dataset.layout === 'diagram') setLayoutMode('split');
+  goToLine(line);
+  setStatus(`Definice prvku ${escapeHtml(id)} — řádek ${line}.`);
+  return true;
+}
+$('diagram').addEventListener('dblclick', (e) => {
+  const node = e.target.closest('.node');
+  if (node) goToDefinition(node.dataset.id);
+});
+// Ctrl+click identifier in editor -> highlight element in diagram
+editor.addEventListener('click', (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const pos = editor.selectionStart || 0;
+  const text = editor.value;
+  let start = pos, end = pos;
+  while (start > 0 && /[A-Za-z0-9_.]/.test(text[start - 1])) start--;
+  while (end < text.length && /[A-Za-z0-9_.]/.test(text[end])) end++;
+  const word = text.slice(start, end);
+  if (!word) return;
+  const element = currentModel.elements.find(el => el.id === word) ||
+    currentModel.elements.find(el => el.id.split('.').pop() === word.split('.').pop());
+  if (!element) {
+    setStatus(`Prvek ${escapeHtml(word)} v modelu není.`);
+    return;
+  }
+  selectedElementId = element.id;
+  panelSelection = { kind: 'element', id: element.id };
+  applySelection();
+  renderFileTree();
+  const node = $('diagram').querySelector(`.node[data-id="${CSS.escape(element.id)}"]`);
+  if (node) {
+    node.scrollIntoView({ block: 'center', inline: 'center' });
+    setStatus(`Prvek ${escapeHtml(element.id)} zvýrazněn v diagramu.`);
+  } else {
+    const view = currentViews.find(v => (v.memberElements || []).includes(element.id));
+    setStatus(view
+      ? `Prvek ${escapeHtml(element.id)} není v aktuálním pohledu — najdeš ho v pohledu „${escapeHtml(view.title)}“ (panel → Pohledy).`
+      : `Prvek ${escapeHtml(element.id)} není v žádném pohledu.`);
+  }
+});
+
+// ------------------------------------------------- context menu
+function showContextMenu(x, y, items) {
+  const menu = $('context-menu');
+  menu.innerHTML = items.map((item, i) => item.separator
+    ? '<div class="menu-sep"></div>'
+    : `<button data-ctx="${i}">${escapeHtml(item.label)}</button>`).join('');
+  menu.hidden = false;
+  menu.style.left = `${Math.min(x, window.innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - menu.offsetHeight - 8)}px`;
+  menu.querySelectorAll('[data-ctx]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      menu.hidden = true;
+      items[Number(btn.dataset.ctx)].action();
+    }));
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#context-menu')) $('context-menu').hidden = true;
+});
+$('diagram-viewport').addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const node = e.target.closest('.node');
+  if (node) {
+    const id = node.dataset.id;
+    showContextMenu(e.clientX, e.clientY, [
+      { label: `Kopírovat ID (${id})`, action: async () => {
+          try { await navigator.clipboard.writeText(id); setStatus(`ID ${escapeHtml(id)} zkopírováno.`); }
+          catch { setStatus(`ID prvku: ${escapeHtml(id)}`); }
+        } },
+      { label: 'Přejít na definici', action: () => goToDefinition(id) },
+      { label: 'Zvýraznit vazby', action: () => {
+          selectedElementId = id;
+          panelSelection = { kind: 'element', id };
+          applySelection(); renderFileTree();
+        } },
+    ]);
+  } else {
+    showContextMenu(e.clientX, e.clientY, [
+      { label: 'Přizpůsobit oknu', action: zoomFit },
+      { label: 'Reset layoutu', action: resetLayout },
+      { separator: true },
+      { label: 'Export SVG', action: () => doExport('svg') },
+      { label: 'Export PNG', action: () => doExport('png') },
+    ]);
+  }
+});
+
+// ------------------------------------------------- view history
+let viewHistory = [];
+let viewHistoryIndex = -1;
+let historyNavigating = false;
+function recordViewHistory() {
+  if (!currentViewKey || historyNavigating) return;
+  const current = viewHistory[viewHistoryIndex];
+  if (current && current.key === currentViewKey && current.file === currentFile) return;
+  viewHistory = viewHistory.slice(0, viewHistoryIndex + 1);
+  viewHistory.push({ file: currentFile, key: currentViewKey });
+  viewHistoryIndex = viewHistory.length - 1;
+  updateHistoryButtons();
+}
+function updateHistoryButtons() {
+  $('btn-view-back').disabled = viewHistoryIndex <= 0;
+  $('btn-view-forward').disabled = viewHistoryIndex >= viewHistory.length - 1;
+}
+async function navigateHistory(delta) {
+  const target = viewHistory[viewHistoryIndex + delta];
+  if (!target) return;
+  viewHistoryIndex += delta;
+  historyNavigating = true;
+  try {
+    if (target.file && target.file !== currentFile) {
+      await openFolderFile(target.file, target.key);
+    } else {
+      currentViewKey = target.key;
+      await showView();
+      zoomFit();
+      renderFileTree();
+    }
+  } finally {
+    historyNavigating = false;
+    updateHistoryButtons();
+  }
+}
+$('btn-view-back').addEventListener('click', () => navigateHistory(-1));
+$('btn-view-forward').addEventListener('click', () => navigateHistory(1));
+document.addEventListener('keydown', (e) => {
+  if (!e.altKey || e.target === editor) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); navigateHistory(-1); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); navigateHistory(1); }
+});
+
+// ------------------------------------------------- minimap
+let minimapScale = 1;
+let minimapFrame = 0;
+function minimapVisible() { return localStorage.getItem('minimapVisible') !== '0'; }
+function updateMinimap() {
+  const minimap = $('minimap');
+  const svg = $('diagram').querySelector('svg');
+  minimap.hidden = !minimapVisible() || !svg;
+  $('btn-minimap').classList.toggle('active', minimapVisible());
+  if (minimap.hidden) return;
+  const w = Number(svg.getAttribute('width')) || 800;
+  const h = Number(svg.getAttribute('height')) || 500;
+  minimapScale = Math.min(200 / (w + 24), 140 / (h + 24));
+  const content = $('minimap-content');
+  content.innerHTML = svg.outerHTML;
+  content.style.transform =
+    `translate(${12 * minimapScale}px, ${12 * minimapScale}px) scale(${minimapScale})`;
+  updateMinimapViewport();
+}
+function updateMinimapViewport() {
+  if ($('minimap').hidden) return;
+  if (minimapFrame) return;
+  minimapFrame = requestAnimationFrame(() => {
+    minimapFrame = 0;
+    const viewport = $('diagram-viewport');
+    const rect = $('minimap-viewport');
+    rect.style.left = `${(viewport.scrollLeft / zoom) * minimapScale}px`;
+    rect.style.top = `${(viewport.scrollTop / zoom) * minimapScale}px`;
+    rect.style.width = `${Math.min(200, (viewport.clientWidth / zoom) * minimapScale)}px`;
+    rect.style.height = `${Math.min(140, (viewport.clientHeight / zoom) * minimapScale)}px`;
+  });
+}
+$('diagram-viewport').addEventListener('scroll', updateMinimapViewport);
+$('btn-minimap').addEventListener('click', () => {
+  localStorage.setItem('minimapVisible', minimapVisible() ? '0' : '1');
+  updateMinimap();
+});
+(() => {
+  let dragging = false;
+  const jump = (e) => {
+    const rect = $('minimap').getBoundingClientRect();
+    const viewport = $('diagram-viewport');
+    viewport.scrollLeft = ((e.clientX - rect.left) / minimapScale) * zoom - viewport.clientWidth / 2;
+    viewport.scrollTop = ((e.clientY - rect.top) / minimapScale) * zoom - viewport.clientHeight / 2;
+  };
+  $('minimap').addEventListener('mousedown', (e) => { dragging = true; jump(e); e.preventDefault(); });
+  document.addEventListener('mousemove', (e) => { if (dragging) jump(e); });
+  document.addEventListener('mouseup', () => { dragging = false; });
+})();
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
