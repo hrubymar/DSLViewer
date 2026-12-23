@@ -2,6 +2,12 @@
 /** Validation/inspection message templates: en (default), cs, hr. */
 const MESSAGES = {
   en: {
+    embeddedViewMissing: (owner, keys) => `Views embedded into documentation for ${owner} do not exist: ${keys}`,
+    embeddedViewGeneratedKey: (owner, keys) => `Views embedded into documentation for ${owner} have generated keys: ${keys}`,
+    systemNoDocumentation: (e) => `Software system '${e.name}' has containers but is missing documentation`,
+    systemNoDecisions: (e) => `Software system '${e.name}' has containers but is missing decisions`,
+    manualLayout: (v) => `View '${v.key}' has a generated key and no automatic layout; manual layout may be lost`,
+    containerViewsMultiple: (n) => `Container views exist for ${n} software systems; a workspace should cover a single system`,
     noDescription: (e) => `Element '${e.name}' (${e.id}) has no description`,
     noTechnology: (e) => `${e.type} '${e.name}' has no technology specified`,
     unknownInstanceOf: (e) => `Instance '${e.id}' references unknown element '${e.instanceOf}'`,
@@ -25,6 +31,12 @@ const MESSAGES = {
     filteredUnknownBase: (v) => `Filtered view '${v.key}' references unknown base view '${v.baseViewKey}'`,
   },
   cs: {
+    embeddedViewMissing: (owner, keys) => `Pohledy vložené do dokumentace (${owner}) neexistují: ${keys}`,
+    embeddedViewGeneratedKey: (owner, keys) => `Pohledy vložené do dokumentace (${owner}) mají generované klíče: ${keys}`,
+    systemNoDocumentation: (e) => `Softwarový systém '${e.name}' má containery, ale chybí mu dokumentace`,
+    systemNoDecisions: (e) => `Softwarový systém '${e.name}' má containery, ale chybí mu rozhodnutí (ADR)`,
+    manualLayout: (v) => `Pohled '${v.key}' má generovaný klíč a žádný automatický layout; ruční rozmístění se může ztratit`,
+    containerViewsMultiple: (n) => `Container pohledy existují pro ${n} softwarových systémů; workspace má pokrývat jeden systém`,
     noDescription: (e) => `Prvek '${e.name}' (${e.id}) nemá popis`,
     noTechnology: (e) => `${e.type} '${e.name}' nemá uvedenou technologii`,
     unknownInstanceOf: (e) => `Instance '${e.id}' odkazuje na neznámý prvek '${e.instanceOf}'`,
@@ -48,6 +60,12 @@ const MESSAGES = {
     filteredUnknownBase: (v) => `Filtrovaný pohled '${v.key}' odkazuje na neznámý základní pohled '${v.baseViewKey}'`,
   },
   hr: {
+    embeddedViewMissing: (owner, keys) => `Prikazi ugrađeni u dokumentaciju (${owner}) ne postoje: ${keys}`,
+    embeddedViewGeneratedKey: (owner, keys) => `Prikazi ugrađeni u dokumentaciju (${owner}) imaju generirane ključeve: ${keys}`,
+    systemNoDocumentation: (e) => `Softverski sustav '${e.name}' ima containere, ali nedostaje mu dokumentacija`,
+    systemNoDecisions: (e) => `Softverski sustav '${e.name}' ima containere, ali nedostaju mu odluke (ADR)`,
+    manualLayout: (v) => `Prikaz '${v.key}' ima generirani ključ i nema automatski raspored; ručni raspored se može izgubiti`,
+    containerViewsMultiple: (n) => `Container prikazi postoje za ${n} softverskih sustava; radni prostor treba pokrivati jedan sustav`,
     noDescription: (e) => `Element '${e.name}' (${e.id}) nema opis`,
     noTechnology: (e) => `${e.type} '${e.name}' nema navedenu tehnologiju`,
     unknownInstanceOf: (e) => `Instanca '${e.id}' upućuje na nepoznati element '${e.instanceOf}'`,
