@@ -1,0 +1,163 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseDsl } = require('../core/parser');
+const { resolveView, inspectWorkspace } = require('../core/workspace');
+const { renderSvg } = require('../core/layout');
+const { FORMATS } = require('../core/exporters');
+
+let mainWindow = null;
+
+function parseSource(source, filePath) {
+  const baseDir = filePath ? path.dirname(filePath) : process.cwd();
+  return parseDsl(source, {
+    includeResolver: (p) => fs.readFileSync(path.resolve(baseDir, p), 'utf8'),
+  });
+}
+
+function summarize(workspace) {
+  return {
+    name: workspace.name,
+    description: workspace.description,
+    warnings: workspace.warnings,
+    violations: inspectWorkspace(workspace),
+    stats: {
+      elements: workspace.model.elements.length,
+      relationships: workspace.model.relationships.length,
+      views: workspace.views.length,
+    },
+    views: workspace.views.map(view => ({
+      key: view.key,
+      type: view.type,
+      title: view.title,
+      svg: renderSvg(workspace, view, resolveView(workspace, view)),
+    })),
+  };
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    title: 'DSLViewer',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  const send = (action) => () => mainWindow && mainWindow.webContents.send('menu', action);
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: 'Soubor',
+      submenu: [
+        { label: 'Otevřít DSL…', accelerator: 'CmdOrCtrl+O', click: send('open') },
+        { label: 'Uložit', accelerator: 'CmdOrCtrl+S', click: send('save') },
+        { label: 'Uložit jako…', accelerator: 'CmdOrCtrl+Shift+S', click: send('save-as') },
+        { type: 'separator' },
+        { label: 'Příklad: Getting Started', click: send('example:getting-started') },
+        { label: 'Příklad: Big Bank plc', click: send('example:big-bank') },
+        { type: 'separator' },
+        { role: 'quit', label: 'Ukončit' },
+      ],
+    },
+    {
+      label: 'Export',
+      submenu: [
+        { label: 'SVG', click: send('export:svg') },
+        { label: 'PNG', click: send('export:png') },
+        { label: 'Mermaid', click: send('export:mermaid') },
+        { label: 'PlantUML (C4)', click: send('export:plantuml') },
+        { label: 'Graphviz DOT', click: send('export:dot') },
+        { type: 'separator' },
+        { label: 'Structurizr JSON', click: send('export:json') },
+        { label: 'DSL (regenerované)', click: send('export:dsl') },
+      ],
+    },
+    {
+      label: 'Zobrazení',
+      submenu: [
+        { label: 'Přiblížit', accelerator: 'CmdOrCtrl+=', click: send('zoom-in') },
+        { label: 'Oddálit', accelerator: 'CmdOrCtrl+-', click: send('zoom-out') },
+        { label: 'Přizpůsobit oknu', accelerator: 'CmdOrCtrl+0', click: send('zoom-fit') },
+        { type: 'separator' },
+        { role: 'toggleDevTools', label: 'Vývojářské nástroje' },
+      ],
+    },
+  ]));
+}
+
+ipcMain.handle('parse', (_event, source, filePath) => {
+  try {
+    return { ok: true, result: summarize(parseSource(source, filePath)) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('open-file', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Otevřít Structurizr DSL',
+    filters: [{ name: 'Structurizr DSL', extensions: ['dsl'] }, { name: 'Všechny soubory', extensions: ['*'] }],
+    properties: ['openFile'],
+  });
+  if (canceled || !filePaths.length) return null;
+  const filePath = filePaths[0];
+  return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+});
+
+ipcMain.handle('save-file', async (_event, filePath, content) => {
+  let target = filePath;
+  if (!target) {
+    const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Uložit Structurizr DSL',
+      defaultPath: 'workspace.dsl',
+      filters: [{ name: 'Structurizr DSL', extensions: ['dsl'] }],
+    });
+    if (canceled || !chosen) return null;
+    target = chosen;
+  }
+  fs.writeFileSync(target, content);
+  return target;
+});
+
+ipcMain.handle('export', async (_event, formatName, source, filePath, viewKey) => {
+  const format = FORMATS[formatName];
+  if (!format) throw new Error(`Neznámý formát: ${formatName}`);
+  const workspace = parseSource(source, filePath);
+  const view = workspace.views.find(v => v.key === viewKey) || workspace.views[0];
+  if (format.perView && !view) throw new Error('Workspace nemá žádný pohled k exportu.');
+  const content = format.fn(workspace, view);
+  const base = filePath ? path.basename(filePath).replace(/\.dsl$/i, '') : 'workspace';
+  const defaultName = format.perView ? `${base}-${view.key}.${format.ext}` : `${base}.${format.ext}`;
+  const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
+    title: `Exportovat ${formatName}`,
+    defaultPath: defaultName,
+  });
+  if (canceled || !chosen) return null;
+  fs.writeFileSync(chosen, content);
+  return chosen;
+});
+
+ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
+  const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Uložit obrázek',
+    defaultPath: defaultName,
+  });
+  if (canceled || !chosen) return null;
+  fs.writeFileSync(chosen, Buffer.from(base64, 'base64'));
+  return chosen;
+});
+
+ipcMain.handle('load-example', (_event, name) => {
+  const file = path.join(__dirname, '..', '..', 'examples', `${name}.dsl`);
+  return { filePath: null, content: fs.readFileSync(file, 'utf8') };
+});
+
+app.whenReady().then(createWindow);
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

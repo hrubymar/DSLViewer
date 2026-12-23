@@ -1,0 +1,54 @@
+{
+  "bin": {
+    "dslviewer": "bin/structurizr.js",
+    "structurizr": "bin/structurizr.js"
+  },
+  "build": {
+    "appId": "cz.hruby.dslviewer",
+    "files": [
+      "src/**/*",
+      "bin/**/*",
+      "examples/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage"
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg"
+      ]
+    },
+    "productName": "DSLViewer",
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    }
+  },
+  "description": "DSLViewer - prohlížeč a editor Structurizr DSL (C4 model) v Node.js a Electronu",
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "Apache-2.0",
+  "main": "src/main/main.js",
+  "name": "dslviewer",
+  "scripts": {
+    "cli": "node bin/structurizr.js",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "version": "0.1.0"
+}

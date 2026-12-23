@@ -1,0 +1,316 @@
+'use strict';
+/** View resolution, inspection and Structurizr JSON export. */
+
+function indexElements(workspace) {
+  return new Map(workspace.model.elements.map(e => [e.id, e]));
+}
+function childrenOf(workspace, id) {
+  return workspace.model.elements.filter(e => e.parentId === id);
+}
+function ancestorsOf(byId, element) {
+  const out = [];
+  let cur = element;
+  while (cur && cur.parentId) { cur = byId.get(cur.parentId); if (cur) out.push(cur); }
+  return out;
+}
+
+/**
+ * Resolve which elements/relationships a view shows.
+ * Returns { elements, relationships, boundary } where relationships are
+ * mapped onto visible ancestors (e.g. a container relationship shown in a
+ * system context view becomes a system relationship).
+ */
+function resolveView(workspace, view) {
+  const byId = indexElements(workspace);
+  const elements = workspace.model.elements;
+  const rels = workspace.model.relationships;
+  const visible = new Set();
+  let boundary = null;
+
+  const add = (id) => { if (byId.has(id)) visible.add(id); };
+  const connectedTo = (ids) => {
+    const out = new Set();
+    for (const r of rels) {
+      if (ids.has(r.sourceId)) out.add(r.destinationId);
+      if (ids.has(r.destinationId)) out.add(r.sourceId);
+    }
+    return out;
+  };
+  // ids of an element plus all descendants
+  const subtree = (id) => {
+    const out = new Set([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const e of elements) if (e.parentId && out.has(e.parentId) && !out.has(e.id)) { out.add(e.id); grew = true; }
+    }
+    return out;
+  };
+
+  const includeAll = view.include.includes('*');
+  const explicit = view.include.filter(i => i !== '*');
+
+  switch (view.type) {
+    case 'systemlandscape':
+    case 'model':
+    case 'custom': {
+      if (includeAll || !explicit.length) {
+        elements.filter(e => !e.parentId && !e.environment && e.type !== 'Group' && e.type !== 'Deployment Group').forEach(e => add(e.id));
+      }
+      break;
+    }
+    case 'systemcontext': {
+      add(view.scopeId);
+      if (includeAll || !explicit.length) {
+        const scopeTree = subtree(view.scopeId);
+        for (const id of connectedTo(scopeTree)) {
+          const el = byId.get(id);
+          if (!el || scopeTree.has(id)) continue;
+          // show the top-level ancestor of the connected element
+          const top = ancestorsOf(byId, el).pop() || el;
+          if (!top.environment) add(top.id);
+        }
+      }
+      break;
+    }
+    case 'container':
+    case 'component': {
+      boundary = byId.get(view.scopeId) || null;
+      const kids = childrenOf(workspace, view.scopeId).filter(e => e.type !== 'Group');
+      if (includeAll || !explicit.length) {
+        kids.forEach(e => add(e.id));
+        const kidTree = new Set();
+        kids.forEach(k => subtree(k.id).forEach(id => kidTree.add(id)));
+        for (const id of connectedTo(kidTree)) {
+          if (kidTree.has(id) || id === view.scopeId) continue;
+          const el = byId.get(id);
+          if (!el || el.environment) continue;
+          // external element: show it at the level it is referenced,
+          // unless it lives inside another system -> show that system
+          const parent = el.parentId ? byId.get(el.parentId) : null;
+          if (parent && parent.id !== view.scopeId && el.type === 'Component') add(parent.id);
+          else add(el.id);
+        }
+      }
+      break;
+    }
+    case 'deployment': {
+      const inEnv = elements.filter(e => e.environment && view.environment &&
+        e.environment.toLowerCase() === String(view.environment).toLowerCase() && e.type !== 'Deployment Group');
+      if (includeAll || !explicit.length) inEnv.forEach(e => add(e.id));
+      boundary = null;
+      break;
+    }
+    case 'dynamic': {
+      for (const r of view.dynamicRelationships) { add(r.sourceId); add(r.destinationId); }
+      break;
+    }
+    case 'filtered': {
+      const base = workspace.views.find(v => v.key === view.baseViewKey);
+      if (base) {
+        const resolved = resolveView(workspace, base);
+        boundary = resolved.boundary;
+        for (const e of resolved.elements) {
+          const hasTag = view.filterTags.some(t => e.tags.includes(t));
+          if (view.filterMode === 'exclude' ? !hasTag : hasTag) add(e.id);
+        }
+        // keep the boundary's children visible in filtered container views
+        if (boundary) childrenOf(workspace, boundary.id).forEach(e => { if (visible.has(e.id)) add(e.id); });
+      }
+      break;
+    }
+    default: break;
+  }
+
+  for (const item of explicit) {
+    if (item.includes('->')) {
+      const [s, d] = item.split('->').map(s => s.trim());
+      add(s); add(d);
+    } else if (item.endsWith('.*')) {
+      childrenOf(workspace, item.slice(0, -2)).forEach(e => add(e.id));
+    } else if (/^element\.tag==/.test(item)) {
+      const tag = item.split('==')[1];
+      elements.filter(e => e.tags.includes(tag)).forEach(e => add(e.id));
+    } else add(item);
+  }
+  for (const item of view.exclude) {
+    if (!item.includes('->')) visible.delete(item);
+  }
+
+  // relationships between visible elements (mapped to visible ancestors)
+  const visibleAncestor = (id) => {
+    let cur = byId.get(id);
+    while (cur) {
+      if (visible.has(cur.id)) return cur.id;
+      cur = cur.parentId ? byId.get(cur.parentId) : null;
+    }
+    return null;
+  };
+  const sourceRels = view.type === 'dynamic'
+    ? view.dynamicRelationships.map((r, i) => ({
+        id: `dyn-${i}`, sourceId: r.sourceId, destinationId: r.destinationId,
+        description: r.description, technology: r.technology, tags: ['Relationship'], order: r.order,
+      }))
+    : rels;
+  const seen = new Set();
+  const relationships = [];
+  for (const r of sourceRels) {
+    const s = visibleAncestor(r.sourceId);
+    const d = visibleAncestor(r.destinationId);
+    if (!s || !d || s === d) continue;
+    if (view.exclude.includes(`${r.sourceId}->${r.destinationId}`)) continue;
+    const key = `${s}->${d}|${r.description}|${r.order || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    relationships.push({ ...r, sourceId: s, destinationId: d });
+  }
+
+  return {
+    elements: elements.filter(e => visible.has(e.id)),
+    relationships,
+    boundary,
+  };
+}
+
+/** Basic inspection rules (subset of structurizr-inspection). */
+function inspectWorkspace(workspace) {
+  const violations = [];
+  const byId = indexElements(workspace);
+  const push = (severity, message, elementId) => violations.push({ severity, message, elementId: elementId || null });
+
+  for (const e of workspace.model.elements) {
+    if (!e.description && !e.type.endsWith('Instance') &&
+        !['Group', 'Deployment Group', 'Deployment Node', 'Infrastructure Node'].includes(e.type)) {
+      push('warning', `Prvek '${e.name}' (${e.id}) nemá popis`, e.id);
+    }
+    if ((e.type === 'Container' || e.type === 'Component') && !e.technology) {
+      push('warning', `${e.type} '${e.name}' nemá uvedenou technologii`, e.id);
+    }
+    if (e.instanceOf && !byId.has(e.instanceOf)) {
+      push('error', `Instance '${e.id}' odkazuje na neznámý prvek '${e.instanceOf}'`, e.id);
+    }
+  }
+  const connected = new Set();
+  for (const r of workspace.model.relationships) {
+    connected.add(r.sourceId); connected.add(r.destinationId);
+    if (!byId.has(r.sourceId)) push('error', `Vztah odkazuje na neznámý zdroj '${r.sourceId}'`);
+    if (!byId.has(r.destinationId)) push('error', `Vztah odkazuje na neznámý cíl '${r.destinationId}'`);
+    if (!r.description) push('info', `Vztah ${r.sourceId} -> ${r.destinationId} nemá popis`);
+  }
+  for (const e of workspace.model.elements) {
+    if (!connected.has(e.id) && !e.parentId && !e.environment && workspace.model.elements.length > 1) {
+      push('info', `Prvek '${e.name}' (${e.id}) nemá žádné vztahy`, e.id);
+    }
+  }
+  if (!workspace.views.length) push('warning', 'Workspace nemá žádný pohled (views)');
+  for (const v of workspace.views) {
+    if (v.scopeId && !byId.has(v.scopeId) && v.type !== 'dynamic') {
+      push('error', `Pohled '${v.key}' odkazuje na neznámý prvek '${v.scopeId}'`);
+    }
+    if (v.type === 'filtered' && !workspace.views.some(b => b.key === v.baseViewKey)) {
+      push('error', `Filtrovaný pohled '${v.key}' odkazuje na neznámý základní pohled '${v.baseViewKey}'`);
+    }
+  }
+  return violations;
+}
+
+function elementToJson(workspace, element) {
+  const rels = workspace.model.relationships
+    .filter(r => r.sourceId === element.id)
+    .map(r => ({
+      id: r.id, sourceId: numericId(workspace, r.sourceId),
+      destinationId: numericId(workspace, r.destinationId),
+      description: r.description, technology: r.technology,
+      tags: r.tags.join(','),
+    }));
+  const json = {
+    id: String(element.numericId),
+    name: element.name,
+    description: element.description,
+    tags: element.tags.join(','),
+    relationships: rels,
+  };
+  if (element.technology) json.technology = element.technology;
+  if (element.url) json.url = element.url;
+  if (Object.keys(element.properties).length) json.properties = element.properties;
+  if (element.group) json.group = element.group;
+  return json;
+}
+function numericId(workspace, id) {
+  const el = workspace.model.elements.find(e => e.id === id);
+  return el ? String(el.numericId) : id;
+}
+
+/** Export in (a subset of) the Structurizr JSON workspace format. */
+function toStructurizrJson(workspace) {
+  const elements = workspace.model.elements;
+  const byType = (type, parentId) => elements.filter(e =>
+    e.type === type && (parentId === undefined ? !e.parentId : e.parentId === parentId) && !e.environment);
+
+  const containerJson = (c) => ({
+    ...elementToJson(workspace, c),
+    components: byType('Component', c.id).map(comp => elementToJson(workspace, comp)),
+  });
+  const deploymentNodeJson = (node) => {
+    const kids = elements.filter(e => e.parentId === node.id);
+    return {
+      ...elementToJson(workspace, node),
+      environment: node.environment,
+      children: kids.filter(k => k.type === 'Deployment Node').map(deploymentNodeJson),
+      infrastructureNodes: kids.filter(k => k.type === 'Infrastructure Node').map(k => elementToJson(workspace, k)),
+      containerInstances: kids.filter(k => k.type === 'Container Instance')
+        .map(k => ({ ...elementToJson(workspace, k), containerId: numericId(workspace, k.instanceOf) })),
+      softwareSystemInstances: kids.filter(k => k.type === 'Software System Instance')
+        .map(k => ({ ...elementToJson(workspace, k), softwareSystemId: numericId(workspace, k.instanceOf) })),
+    };
+  };
+
+  const viewJson = (view) => {
+    const resolved = resolveView(workspace, view);
+    return {
+      key: view.key, title: view.title, description: view.description,
+      elements: resolved.elements.map(e => ({ id: String(e.numericId) })),
+      relationships: resolved.relationships.map(r => ({ id: r.id, order: r.order })),
+      automaticLayout: view.autoLayout
+        ? { implementation: 'Graphviz', rankDirection: view.autoLayout.direction.toUpperCase(),
+            rankSeparation: view.autoLayout.rankSeparation, nodeSeparation: view.autoLayout.nodeSeparation }
+        : undefined,
+    };
+  };
+  const viewsOf = (type) => workspace.views.filter(v => v.type === type).map(viewJson);
+
+  return {
+    id: 0,
+    name: workspace.name,
+    description: workspace.description,
+    model: {
+      people: byType('Person').map(e => elementToJson(workspace, e)),
+      softwareSystems: byType('Software System').map(s => ({
+        ...elementToJson(workspace, s),
+        containers: byType('Container', s.id).map(containerJson),
+      })),
+      deploymentNodes: elements
+        .filter(e => e.type === 'Deployment Node' && !e.parentId)
+        .map(deploymentNodeJson),
+    },
+    views: {
+      systemLandscapeViews: viewsOf('systemlandscape'),
+      systemContextViews: viewsOf('systemcontext'),
+      containerViews: viewsOf('container'),
+      componentViews: viewsOf('component'),
+      deploymentViews: viewsOf('deployment'),
+      dynamicViews: viewsOf('dynamic'),
+      filteredViews: viewsOf('filtered'),
+      configuration: {
+        styles: {
+          elements: workspace.styles.elements,
+          relationships: workspace.styles.relationships,
+        },
+        themes: workspace.themes,
+        branding: workspace.branding,
+      },
+    },
+  };
+}
+
+module.exports = { resolveView, inspectWorkspace, toStructurizrJson, indexElements, childrenOf };

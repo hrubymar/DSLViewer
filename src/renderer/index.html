@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
+<title>DSLViewer</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="brand">DSL<span>Viewer</span></div>
+  <button id="btn-open">Otevřít</button>
+  <button id="btn-save">Uložit</button>
+  <select id="example-select" title="Příklady">
+    <option value="">Příklad…</option>
+    <option value="getting-started">Getting Started</option>
+    <option value="big-bank">Big Bank plc</option>
+  </select>
+  <div class="spacer"></div>
+  <label class="view-label" for="view-select">Pohled</label>
+  <select id="view-select"></select>
+  <button id="btn-zoom-out" title="Oddálit">−</button>
+  <button id="btn-zoom-fit" title="Přizpůsobit">Fit</button>
+  <button id="btn-zoom-in" title="Přiblížit">+</button>
+  <select id="export-select" title="Export">
+    <option value="">Export…</option>
+    <option value="svg">SVG</option>
+    <option value="png">PNG</option>
+    <option value="mermaid">Mermaid</option>
+    <option value="plantuml">PlantUML (C4)</option>
+    <option value="dot">Graphviz DOT</option>
+    <option value="json">Structurizr JSON</option>
+    <option value="dsl">DSL</option>
+  </select>
+</header>
+<main>
+  <section class="editor-pane">
+    <div class="pane-title"><span id="file-name">workspace.dsl</span><span id="dirty"></span></div>
+    <div class="editor-wrap">
+      <pre id="line-numbers"></pre>
+      <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+    </div>
+    <div id="problems"></div>
+  </section>
+  <div class="divider" id="divider"></div>
+  <section class="diagram-pane">
+    <div class="pane-title" id="diagram-title">Diagram</div>
+    <div id="diagram-viewport">
+      <div id="diagram"></div>
+    </div>
+  </section>
+</main>
+<footer id="status">Připraveno</footer>
+<script src="renderer.js"></script>
+</body>
+</html>

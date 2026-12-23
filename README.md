@@ -1,0 +1,115 @@
+# DSLViewer
+
+Prohlížeč a editor Structurizr DSL — přepis [Structurizr](https://github.com/structurizr/structurizr) („models as code"
+pro [C4 model](https://c4model.com)) z Javy do **Node.js + Electronu**.
+Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
+exporty, Spring Boot aplikace…); podrobný rozbor je v
+[docs/ANALYSIS.md](docs/ANALYSIS.md).
+
+Tohle je **funkční jádro (v0.1)**, ne 1:1 kopie celého serveru: DSL editor
+s živým náhledem diagramu, parser, exporty a CLI. Co chybí, je poctivě
+vypsané níže a v roadmapě v analýze.
+
+## Spuštění
+
+```bash
+npm install
+npm start          # Electron aplikace (Windows / macOS / Linux)
+npm test           # testy jádra (node:test, bez závislostí)
+```
+
+Balíčky pro jednotlivé platformy (electron-builder):
+
+```bash
+npm run dist:linux   # AppImage
+npm run dist:win     # NSIS instalátor
+npm run dist:mac     # dmg
+```
+
+## CLI
+
+```bash
+node bin/structurizr.js validate examples/big-bank.dsl
+node bin/structurizr.js inspect  examples/big-bank.dsl
+node bin/structurizr.js list     examples/big-bank.dsl
+node bin/structurizr.js export   examples/big-bank.dsl -format mermaid -output out/
+node bin/structurizr.js export   examples/big-bank.dsl -format plantuml
+node bin/structurizr.js export   examples/big-bank.dsl -format json
+```
+
+Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
+`json` (Structurizr JSON), `dsl` (regenerované DSL).
+
+## Co umí
+
+- **DSL parser** (`src/core/parser.js`, čistý Node, bez závislostí):
+  `workspace`, `model`, `views`; `person`, `softwareSystem`, `container`,
+  `component`, custom `element`, `group`, `deploymentEnvironment`,
+  `deploymentNode`, `infrastructureNode`, `containerInstance`,
+  `softwareSystemInstance`, `instanceOf`, `deploymentGroup`; vztahy včetně
+  vztahů uvnitř bloku prvku, `this`, archetypy prvků i vztahů
+  (`a --https-> b`), `!const`/`!var` + `${...}`, `!include` souborů,
+  `!identifiers flat|hierarchical`, `!elements` (bulk operace),
+  `impliedRelationships`, `a -/> b` (no-relationship), tags/url/properties/
+  perspectives/healthCheck.
+- **Pohledy**: systemLandscape, systemContext, container, component,
+  deployment, dynamic, filtered, custom, image; `include`/`exclude`
+  (včetně `*`, `a->b`, `a.*`, `element.tag==X`), `autoLayout`, `animation`,
+  `styles` (element/relationship), `themes`, `branding`.
+  Vztahy se v pohledech mapují na viditelné předky (container vztah se
+  v system context ukáže jako vztah systémů) jako v originále.
+- **Diagram**: vlastní SVG renderer s vrstveným layoutem, hranicí systému,
+  vnořenými deployment nody, styly podle tagů, tvary Person/Cylinder.
+- **Inspekce**: podmnožina pravidel ze `structurizr-inspection`
+  (chybějící popisy/technologie, neznámé reference, osamocené prvky…).
+- **Electron UI**: editor s čísly řádků, živé parsování, přepínání pohledů,
+  zoom/fit, panel nálezů, otevření/uložení DSL, export SVG/PNG/Mermaid/
+  PlantUML/DOT/JSON/DSL, příklady, rozpracovaný dokument se drží v localStorage.
+  `contextIsolation` + sandbox, renderer nemá Node.
+
+Ověřeno na testovacích DSL souborech z původního repa: všech **84 souborů**
+z `structurizr-dsl/src/test/resources/dsl/*.dsl` projde
+`structurizr validate` bez chyby (včetně oficiálního `big-bank-plc.dsl`:
+51 prvků, 27 vztahů, 7 pohledů). To neznamená plnou sémantickou paritu —
+některé konstrukty se jen přeskočí s varováním (viz níže).
+
+## Co (zatím) neumí
+
+- `!script` / inline skripty (v originále Groovy/JRuby/Kotlin) — přeskočí se
+  s varováním; v Node by šly nahradit JS skripty, ale to je bezpečnostní
+  rozhodnutí, ne jen port.
+- `!docs` / `!decisions` importéry dokumentace a ADR, `workspace extends`
+  z URL, component finder (`!components`, skenování kódu), pluginy.
+- Serverová část originálu: Spring Boot server/local/playground, účty,
+  LDAP/SAML, Redis session, Lucene/Elasticsearch vyhledávání, S3/Azure
+  úložiště, MCP server, statický web export, PNG/SVG přes Playwright,
+  témata s ikonami (5 509 ikon), diagramový editor s ručním layoutem
+  (JointJS) — Electron verze má jen auto-layout.
+- Přesný Structurizr JSON (export je podmnožina schématu) a přesné
+  chování všech ~30 inspekčních pravidel.
+
+Roadmapa k paritě je v [docs/ANALYSIS.md](docs/ANALYSIS.md) — orientačně
+3–6 měsíců na použitelný desktop, 5–8 měsíců na plnou paritu bez serveru.
+
+## Struktura
+
+```
+src/core/parser.js      DSL parser
+src/core/workspace.js   rozlišení pohledů, inspekce, Structurizr JSON
+src/core/layout.js      layout + SVG renderer
+src/core/exporters.js   Mermaid / PlantUML / DOT / JSON / DSL
+src/main/               Electron main + preload (IPC, dialogy, menu)
+src/renderer/           editor + diagram UI
+bin/structurizr.js      CLI (validate/inspect/list/export)
+examples/               getting-started.dsl, big-bank.dsl
+test/                   node:test testy jádra
+docs/ANALYSIS.md        analýza původního Java repa + roadmapa
+```
+
+## Licence
+
+Apache-2.0, stejně jako originál. Původní projekt:
+© Simon Brown a přispěvatelé, https://github.com/structurizr/structurizr.
+Tenhle přepis je odvozené dílo; změny oproti originálu jsou popsané výše
+a v analýze. Název Structurizr je ochranná známka původního autora —
+pro veřejné vydání by bylo potřeba vlastní jméno.

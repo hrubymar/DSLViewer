@@ -1,0 +1,52 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font-family: "Segoe UI", Arial, sans-serif; }
+body { display: flex; flex-direction: column; background: #1e2430; color: #e8ecf3; }
+header {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: #141a24; border-bottom: 1px solid #2c3647;
+}
+.brand { font-weight: 700; font-size: 17px; margin-right: 10px; }
+.brand span { color: #5ea9e6; font-weight: 400; }
+.spacer { flex: 1; }
+button, select {
+  background: #243046; color: #e8ecf3; border: 1px solid #3a4a66;
+  border-radius: 6px; padding: 6px 12px; font-size: 13.5px; cursor: pointer;
+}
+button:hover, select:hover { background: #2d3d5c; }
+.view-label { font-size: 13px; color: #9fb0c7; }
+main { flex: 1; display: flex; min-height: 0; }
+.editor-pane { width: 42%; display: flex; flex-direction: column; min-width: 280px; }
+.diagram-pane { flex: 1; display: flex; flex-direction: column; min-width: 320px; background: #f4f6f9; }
+.pane-title {
+  padding: 6px 12px; font-size: 12.5px; color: #9fb0c7;
+  background: #1a212e; border-bottom: 1px solid #2c3647;
+}
+.diagram-pane .pane-title { color: #445; background: #e7ebf1; border-bottom-color: #cfd7e2; }
+#dirty { color: #e6b85e; margin-left: 6px; }
+.editor-wrap { flex: 1; display: flex; min-height: 0; background: #171d28; }
+#line-numbers {
+  margin: 0; padding: 12px 8px; text-align: right; color: #55647a;
+  font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace;
+  overflow: hidden; user-select: none; min-width: 44px;
+}
+#editor {
+  flex: 1; border: 0; outline: 0; resize: none; padding: 12px;
+  background: transparent; color: #e8ecf3; caret-color: #5ea9e6;
+  font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace; tab-size: 4;
+}
+#problems {
+  max-height: 150px; overflow: auto; padding: 6px 12px; font-size: 12.5px;
+  background: #141a24; border-top: 1px solid #2c3647; display: none;
+}
+#problems .error { color: #ff8a8a; }
+#problems .warning { color: #e6c87a; }
+#problems .info { color: #9fb0c7; }
+.divider { width: 5px; cursor: col-resize; background: #2c3647; }
+#diagram-viewport { flex: 1; overflow: auto; position: relative; }
+#diagram { transform-origin: 0 0; padding: 12px; width: max-content; }
+#diagram svg { background: #fff; box-shadow: 0 2px 14px rgba(20,30,50,.18); border-radius: 6px; }
+footer {
+  padding: 5px 12px; font-size: 12.5px; color: #9fb0c7;
+  background: #141a24; border-top: 1px solid #2c3647;
+}
+footer .err { color: #ff8a8a; }
