@@ -66,6 +66,14 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   zoom/fit, panel nálezů, otevření/uložení DSL, export SVG/PNG/Mermaid/
   PlantUML/DOT/JSON/DSL, příklady, rozpracovaný dokument se drží v localStorage.
   `contextIsolation` + sandbox, renderer nemá Node.
+- **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
+  zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
+  verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor
+  pro danou platformu (ověří SHA-256, pokud ho GitHub uvádí) a nainstaluje:
+  Windows spustí NSIS instalátor, Linux nahradí běžící AppImage a restartuje se,
+  macOS otevře `.dmg` k přetažení do Aplikací. Ruční kontrola je tlačítkem
+  **Aktualizace** i v menu Soubor. Release vytváří GitHub Actions workflow
+  automaticky z verze v `package.json`.
 
 Ověřeno na testovacích DSL souborech z původního repa: všech **84 souborů**
 z `structurizr-dsl/src/test/resources/dsl/*.dsl` projde

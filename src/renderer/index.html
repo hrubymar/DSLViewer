@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">DSL<span>Viewer</span></div>
+  <div class="brand">DSL<span>Viewer</span> <span id="version-badge" class="version-badge"></span></div>
   <button id="btn-open">Otevřít</button>
   <button id="btn-save">Uložit</button>
   <select id="example-select" title="Příklady">
@@ -32,7 +32,13 @@
     <option value="json">Structurizr JSON</option>
     <option value="dsl">DSL</option>
   </select>
+  <button id="btn-update" title="Zkontrolovat aktualizace">Aktualizace</button>
 </header>
+<div id="update-banner" hidden>
+  <span id="update-text"></span>
+  <button id="btn-install-update">Stáhnout a nainstalovat</button>
+  <button id="btn-dismiss-update">Později</button>
+</div>
 <main>
   <section class="editor-pane">
     <div class="pane-title"><span id="file-name">workspace.dsl</span><span id="dirty"></span></div>

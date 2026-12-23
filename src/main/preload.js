@@ -10,4 +10,9 @@ contextBridge.exposeInMainWorld('api', {
   saveBinary: (defaultName, base64) => ipcRenderer.invoke('save-binary', defaultName, base64),
   loadExample: (name) => ipcRenderer.invoke('load-example', name),
   onMenu: (callback) => ipcRenderer.on('menu', (_event, action) => callback(action)),
+  appVersion: () => ipcRenderer.invoke('app-version'),
+  checkUpdate: () => ipcRenderer.invoke('check-update'),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateStatus: (callback) => ipcRenderer.on('update-status', (_event, status) => callback(status)),
+  onUpdateProgress: (callback) => ipcRenderer.on('update-progress', (_event, percent) => callback(percent)),
 });

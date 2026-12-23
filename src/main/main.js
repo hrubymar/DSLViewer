@@ -1,5 +1,7 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { spawn } = require('node:child_process');
+const updater = require('./updater');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseDsl } = require('../core/parser');
@@ -61,6 +63,8 @@ function createWindow() {
         { type: 'separator' },
         { label: 'Příklad: Getting Started', click: send('example:getting-started') },
         { label: 'Příklad: Big Bank plc', click: send('example:big-bank') },
+        { type: 'separator' },
+        { label: 'Zkontrolovat aktualizace', click: send('check-update') },
         { type: 'separator' },
         { role: 'quit', label: 'Ukončit' },
       ],
@@ -158,6 +162,62 @@ ipcMain.handle('load-example', (_event, name) => {
   return { filePath: null, content: fs.readFileSync(file, 'utf8') };
 });
 
-app.whenReady().then(createWindow);
+// ------------------------------------------------------------- updates
+let pendingUpdate = null;
+
+async function runUpdateCheck(manual) {
+  const result = await updater.checkForUpdate(app.getVersion(), process.platform, process.arch);
+  if (result.status === 'update-available') pendingUpdate = result;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-status', { ...result, manual: !!manual });
+  }
+  return result;
+}
+
+ipcMain.handle('app-version', () => app.getVersion());
+ipcMain.handle('check-update', () => runUpdateCheck(true));
+
+ipcMain.handle('install-update', async () => {
+  if (!pendingUpdate || !pendingUpdate.asset) {
+    throw new Error('Není připravená žádná aktualizace ke stažení.');
+  }
+  const sendProgress = (percent) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-progress', percent);
+    }
+  };
+  const downloadDir = path.join(app.getPath('temp'), 'dslviewer-update');
+  const file = await updater.downloadAsset(pendingUpdate.asset, downloadDir, sendProgress);
+
+  if (process.platform === 'win32') {
+    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 500);
+    return { action: 'installer-started', message: 'Instalátor nové verze byl spuštěn, aplikace se ukončí.' };
+  }
+  if (process.platform === 'linux' && process.env.APPIMAGE) {
+    const target = process.env.APPIMAGE;
+    fs.chmodSync(file, 0o755);
+    fs.renameSync(file, target + '.new');
+    fs.renameSync(target + '.new', target);
+    spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 500);
+    return { action: 'appimage-replaced', message: 'Nová verze byla nainstalována, aplikace se restartuje.' };
+  }
+  // macOS (.dmg) and Linux without AppImage: open the package for the user.
+  await shell.openPath(file);
+  return {
+    action: 'package-opened',
+    message: process.platform === 'darwin'
+      ? 'Otevřel se instalační balíček — přetáhni DSLViewer do složky Aplikace.'
+      : `Instalátor byl stažen a otevřen: ${file}`,
+  };
+});
+
+app.whenReady().then(() => {
+  createWindow();
+  // Automatic check shortly after start, then every 6 hours.
+  setTimeout(() => runUpdateCheck(false), 5000);
+  setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

@@ -163,6 +163,47 @@ $('export-select').addEventListener('change', (e) => {
   doExport(format);
 });
 
+// ------------------------------------------------------------- updates
+let updateAvailable = false;
+function showUpdateBanner(text, canInstall) {
+  $('update-text').textContent = text;
+  $('btn-install-update').style.display = canInstall ? '' : 'none';
+  $('btn-install-update').disabled = false;
+  $('update-banner').hidden = false;
+}
+window.api.onUpdateStatus((status) => {
+  if (status.status === 'update-available') {
+    updateAvailable = true;
+    showUpdateBanner(
+      `Je dostupná nová verze ${status.latestVersion} (máš ${status.currentVersion}).` +
+      (status.asset ? '' : ' ' + (status.message || '')),
+      !!status.asset);
+  } else if (status.manual) {
+    if (status.status === 'up-to-date') setStatus(`Máš nejnovější verzi (${status.currentVersion}).`);
+    else setStatus(`<span class="err">${escapeHtml(status.message || 'Kontrola verze selhala.')}</span>`);
+  }
+});
+window.api.onUpdateProgress((percent) => {
+  $('update-text').textContent = `Stahuji aktualizaci… ${percent} %`;
+});
+$('btn-update').addEventListener('click', async () => {
+  setStatus('Kontroluji aktualizace…');
+  await window.api.checkUpdate();
+});
+$('btn-dismiss-update').addEventListener('click', () => { $('update-banner').hidden = true; });
+$('btn-install-update').addEventListener('click', async () => {
+  $('btn-install-update').disabled = true;
+  $('update-text').textContent = 'Stahuji aktualizaci…';
+  try {
+    const result = await window.api.installUpdate();
+    $('update-text').textContent = result.message;
+    $('btn-install-update').style.display = 'none';
+  } catch (e) {
+    $('btn-install-update').disabled = false;
+    $('update-text').textContent = `Aktualizace selhala: ${e.message}`;
+  }
+});
+
 window.api.onMenu((action) => {
   if (action === 'open') open();
   else if (action === 'save') save(false);
@@ -174,6 +215,7 @@ window.api.onMenu((action) => {
   else if (action === 'zoom-in') $('btn-zoom-in').click();
   else if (action === 'zoom-out') $('btn-zoom-out').click();
   else if (action === 'zoom-fit') zoomFit();
+  else if (action === 'check-update') $('btn-update').click();
 });
 
 // draggable divider
@@ -192,6 +234,7 @@ function escapeHtml(s) {
 }
 
 (async () => {
+  try { $('version-badge').textContent = 'v' + await window.api.appVersion(); } catch {}
   const draft = localStorage.getItem('draft');
   if (draft) {
     editor.value = draft;
