@@ -132,7 +132,7 @@ class Parser {
 
   peek(offset = 0) { return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]; }
   next() {
-    const t = this.tokens[this.pos++];
+    const t = this.tokens[Math.min(this.pos++, this.tokens.length - 1)];
     if ((t.type === 'string' || t.type === 'ident') && t.value.includes('${')) {
       return { ...t, value: substitute(t.value, this.constants) };
     }

@@ -53,6 +53,14 @@ function createWindow() {
       sandbox: true,
     },
   });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) { event.preventDefault(); shell.openExternal(url); }
+  });
+  mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   const send = (action) => () => mainWindow && mainWindow.webContents.send('menu', action);
@@ -143,7 +151,9 @@ ipcMain.handle('read-folder-file', (_event, filePath) => {
   return { filePath, content: fs.readFileSync(filePath, 'utf8') };
 });
 
+const WORKSPACE_EXT = /\.(dsl|json)$/i;
 ipcMain.handle('read-file-path', (_event, filePath) => {
+  if (!WORKSPACE_EXT.test(filePath || '')) throw new Error('Lze otevřít jen .dsl/.json soubor.');
   return { filePath, content: fs.readFileSync(filePath, 'utf8') };
 });
 
@@ -151,14 +161,14 @@ let fileWatcher = null;
 let watchTimer = null;
 ipcMain.handle('watch-file', (_event, filePath) => {
   if (fileWatcher) { fileWatcher.close(); fileWatcher = null; }
-  if (!filePath) return false;
+  if (!filePath || !WORKSPACE_EXT.test(filePath)) return false;
   try {
     fileWatcher = fs.watch(filePath, () => {
       clearTimeout(watchTimer);
       watchTimer = setTimeout(() => {
         try {
           const content = fs.readFileSync(filePath, 'utf8');
-          if (mainWindow) mainWindow.webContents.send('file-changed', { filePath, content });
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('file-changed', { filePath, content });
         } catch { /* file temporarily missing during save */ }
       }, 250);
     });
@@ -179,6 +189,7 @@ ipcMain.handle('save-file', async (_event, filePath, content) => {
     if (canceled || !chosen) return null;
     target = chosen;
   }
+  if (!WORKSPACE_EXT.test(target)) throw new Error('Lze uložit jen .dsl/.json soubor.');
   fs.writeFileSync(target, content);
   return target;
 });
@@ -212,6 +223,7 @@ ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
 });
 
 ipcMain.handle('load-example', (_event, name) => {
+  if (!['getting-started', 'big-bank'].includes(name)) throw new Error(`Neznámý příklad: ${name}`);
   const file = path.join(__dirname, '..', '..', 'examples', `${name}.dsl`);
   return { filePath: null, content: fs.readFileSync(file, 'utf8') };
 });
@@ -231,7 +243,9 @@ async function runUpdateCheck(manual) {
 ipcMain.handle('app-version', () => app.getVersion());
 ipcMain.handle('check-update', () => runUpdateCheck(true));
 
+let installingUpdate = false;
 ipcMain.handle('install-update', async () => {
+  if (installingUpdate) throw new Error('Instalace aktualizace už běží.');
   if (!pendingUpdate || !pendingUpdate.asset) {
     throw new Error('Není připravená žádná aktualizace ke stažení.');
   }
@@ -240,6 +254,7 @@ ipcMain.handle('install-update', async () => {
       mainWindow.webContents.send('update-progress', percent);
     }
   };
+  installingUpdate = true;
   const downloadDir = path.join(app.getPath('temp'), 'dslviewer-update');
   const file = await updater.downloadAsset(pendingUpdate.asset, downloadDir, sendProgress);
 
@@ -251,7 +266,8 @@ ipcMain.handle('install-update', async () => {
   if (process.platform === 'linux' && process.env.APPIMAGE) {
     const target = process.env.APPIMAGE;
     fs.chmodSync(file, 0o755);
-    fs.renameSync(file, target + '.new');
+    try { fs.renameSync(file, target + '.new'); }
+    catch (e) { if (e.code !== 'EXDEV') throw e; fs.copyFileSync(file, target + '.new'); }
     fs.renameSync(target + '.new', target);
     spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
     setTimeout(() => app.quit(), 500);

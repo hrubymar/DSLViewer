@@ -97,8 +97,12 @@ function scanFolder(root) {
 }
 
 function isInsideFolder(root, filePath) {
-  const relative = path.relative(path.resolve(root), path.resolve(filePath));
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  let realRoot, realFile;
+  try { realRoot = fs.realpathSync(root); realFile = fs.realpathSync(filePath); }
+  catch { return false; }
+  const relative = path.relative(realRoot, realFile);
+  return relative !== '' && relative !== '..' &&
+    !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
 module.exports = { findDslFiles, scanFolder, isInsideFolder };

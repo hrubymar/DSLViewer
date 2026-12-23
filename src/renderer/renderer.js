@@ -297,10 +297,13 @@ editor.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); open(); }
 });
 
+let parseSeq = 0;
 async function parse() {
+  const seq = ++parseSeq;
   updateLineNumbers();
   updateHighlight();
   const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
+  if (seq !== parseSeq) return; // a newer parse superseded this one
   const problems = $('problems');
   if (!ok) {
     setLineDiagnostics([], error);
@@ -379,7 +382,9 @@ $('btn-zoom-out').addEventListener('click', () => { zoom = Math.max(zoom / 1.2, 
 $('btn-zoom-fit').addEventListener('click', zoomFit);
 
 async function open() {
-  const file = await window.api.openFile();
+  let file;
+  try { file = await window.api.openFile(); }
+  catch (e) { setStatus(`<span class="err">Nelze otevřít soubor: ${escapeHtml(e.message)}</span>`); return; }
   if (!file) return;
   currentFile = file.filePath;
   setEditorSource(file.content);
@@ -391,7 +396,9 @@ async function open() {
   zoomFit();
 }
 async function save(as) {
-  const target = await window.api.saveFile(as ? null : currentFile, getEditorSource());
+  let target;
+  try { target = await window.api.saveFile(as ? null : currentFile, getEditorSource()); }
+  catch (e) { setStatus(`<span class="err">Nelze uložit: ${escapeHtml(e.message)}</span>`); return; }
   if (target) {
     currentFile = target;
     $('file-name').textContent = target;
@@ -456,8 +463,12 @@ $('export-select').addEventListener('change', (e) => {
 // ------------------------------------------------------------- folder
 let folderData = null;
 
-const collapsedDirs = new Set(JSON.parse(localStorage.getItem('collapsedDirs') || '[]'));
-const collapsedFiles = new Set(JSON.parse(localStorage.getItem('collapsedFiles') || '[]'));
+function loadJsonSet(key) {
+  try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')); }
+  catch { return new Set(); }
+}
+const collapsedDirs = loadJsonSet('collapsedDirs');
+const collapsedFiles = loadJsonSet('collapsedFiles');
 function persistCollapsed() {
   localStorage.setItem('collapsedDirs', JSON.stringify([...collapsedDirs]));
   localStorage.setItem('collapsedFiles', JSON.stringify([...collapsedFiles]));
@@ -681,7 +692,7 @@ $('btn-reset-layout').addEventListener('click', async () => {
       Math.max(0, drag.origX + (drag.dx || 0)),
       Math.max(0, drag.origY + (drag.dy || 0)));
     await parse();
-    setStatus(`Prvek ${drag.id} přesunut, pozice uložena pro tento pohled.`);
+    setStatus(`Prvek ${escapeHtml(drag.id)} přesunut, pozice uložena pro tento pohled.`);
   });
 })();
 
@@ -925,7 +936,8 @@ window.api.onMenu((action) => {
 $('divider').addEventListener('mousedown', (e) => {
   e.preventDefault();
   const pane = document.querySelector('.editor-pane');
-  const move = (ev) => { pane.style.width = `${Math.max(280, ev.clientX)}px`; };
+  const startX = e.clientX, startWidth = pane.offsetWidth;
+  const move = (ev) => { pane.style.width = `${Math.max(280, startWidth + ev.clientX - startX)}px`; };
   const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
   document.addEventListener('mousemove', move);
   document.addEventListener('mouseup', up);

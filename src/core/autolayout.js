@@ -119,18 +119,38 @@ function layeredLayout(nodeIds, rawEdges, options = {}) {
     if (!ns.length) return order.get(id);
     return ns.reduce((sum, n) => sum + order.get(n), 0) / ns.length;
   };
+  const rankOfNode = new Map();
+  layers.forEach((layer, r) => layer.forEach(id => rankOfNode.set(id, r)));
   const countCrossings = () => {
+    // group edges by layer pair, count inversions of target order
+    const byLayer = new Map();
+    for (const e of layerEdges) {
+      const r = rankOfNode.get(e.from);
+      if (!byLayer.has(r)) byLayer.set(r, []);
+      byLayer.get(r).push(e);
+    }
     let crossings = 0;
-    for (let i = 0; i < layerEdges.length; i++) {
-      for (let j = i + 1; j < layerEdges.length; j++) {
-        const a = layerEdges[i], b = layerEdges[j];
-        // only edges between the same pair of layers can cross
-        const rankOf = (id) => layers.findIndex(l => l.includes(id));
-        if (rankOf(a.from) !== rankOf(b.from)) continue;
-        const d1 = order.get(a.from) - order.get(b.from);
-        const d2 = order.get(a.to) - order.get(b.to);
-        if (d1 * d2 < 0) crossings++;
-      }
+    for (const group of byLayer.values()) {
+      const sorted = [...group].sort((a, b) =>
+        order.get(a.from) - order.get(b.from) || order.get(a.to) - order.get(b.to));
+      const targets = sorted.map(e => order.get(e.to));
+      // merge-sort inversion count
+      const tmp = new Array(targets.length);
+      const count = (lo, hi) => {
+        if (hi - lo < 2) return 0;
+        const mid = (lo + hi) >> 1;
+        let inv = count(lo, mid) + count(mid, hi);
+        let i = lo, j = mid, k = lo;
+        while (i < mid && j < hi) {
+          if (targets[i] <= targets[j]) tmp[k++] = targets[i++];
+          else { tmp[k++] = targets[j++]; inv += mid - i; }
+        }
+        while (i < mid) tmp[k++] = targets[i++];
+        while (j < hi) tmp[k++] = targets[j++];
+        for (let x = lo; x < hi; x++) targets[x] = tmp[x];
+        return inv;
+      };
+      crossings += count(0, targets.length);
     }
     return crossings;
   };

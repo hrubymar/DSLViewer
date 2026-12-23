@@ -105,27 +105,38 @@ async function downloadAsset(asset, destinationDir, onProgress, fetchFn) {
   const destination = path.join(destinationDir, path.basename(asset.name));
   const hash = crypto.createHash('sha256');
   const total = Number(response.headers.get('content-length')) || asset.size || 0;
+  const MAX_BYTES = 500 * 1024 * 1024;
   let received = 0;
-  const chunks = [];
-  for await (const chunk of response.body) {
-    chunks.push(chunk);
-    hash.update(chunk);
-    received += chunk.length;
-    if (onProgress && total) onProgress(Math.min(100, Math.round(received / total * 100)));
+  let head = Buffer.alloc(0);
+  const out = fs.createWriteStream(destination);
+  try {
+    for await (const chunk of response.body) {
+      received += chunk.length;
+      if (received > MAX_BYTES) throw new Error('Instalátor je nečekaně velký, stahování zastaveno.');
+      if (head.length < 15) head = Buffer.concat([head, chunk]).subarray(0, 15);
+      hash.update(chunk);
+      if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
+      if (onProgress && total) onProgress(Math.min(100, Math.round(received / total * 100)));
+    }
+  } catch (e) {
+    out.destroy();
+    try { fs.unlinkSync(destination); } catch {}
+    throw e;
   }
-  const buffer = Buffer.concat(chunks);
+  await new Promise((resolve, reject) => out.end(err => err ? reject(err) : resolve()));
   // A release URL can return an HTML error page instead of the package.
-  if (buffer.length < 1024 * 1024 || buffer.subarray(0, 15).toString('utf8').toLowerCase().includes('<!doctype')) {
+  if (received < 1024 * 1024 || head.toString('utf8').toLowerCase().includes('<!doctype')) {
+    try { fs.unlinkSync(destination); } catch {}
     throw new Error('Stažený soubor nevypadá jako instalátor (možná chybová stránka).');
   }
   if (asset.digest && asset.digest.startsWith('sha256:')) {
     const expected = asset.digest.slice('sha256:'.length).toLowerCase();
     const actual = hash.digest('hex');
     if (actual !== expected) {
+      try { fs.unlinkSync(destination); } catch {}
       throw new Error('Kontrolní součet SHA-256 staženého instalátoru nesouhlasí, instalace byla zastavena.');
     }
   }
-  fs.writeFileSync(destination, buffer);
   return destination;
 }
 

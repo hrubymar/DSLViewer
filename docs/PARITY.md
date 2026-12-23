@@ -59,3 +59,29 @@ finder, Workspace API klient, témata s ikonami, ruční layout diagramů
 - Implied relationships zapnuté výchoze jako v originálu
   (CreateImpliedRelationshipsUnlessAnyRelationshipExists).
 - Duplicitní identifikátor už nevytváří cyklus rodičů (pád parseru).
+
+## Audit 2026-12-23 (0.11.1)
+
+- Parita beze změny: 107/107 fixture bez pádu, 77 bez varování,
+  golden groups přesně, AWS vztahy 7 vs 4 (implied u deployment
+  instancí), 7/7 JSON round-trip. Všech 97 pohledů z fixture jde
+  vykreslit i exportovat všemi formáty bez pádu.
+- Fuzzing (2 000 mutací big-bank.dsl): našel TypeError v parseru
+  při čtení za EOF (401 případů) — opraveno clampem v `next()`,
+  po opravě jen srozumitelné chyby parsování.
+- Výkon: render pohledu s 835 prvky/1 220 vztahy trval 4,6 s
+  (countCrossings O(E²) s lineárním hledáním vrstvy) — po přepsání
+  na inverze merge-sortem 73 ms. Parse 8 ms, inspekce <1 ms.
+- Bezpečnost/kód (review main/preload/updater/folder/renderer):
+  opraveno path traversal v load-example (whitelist), XSS přes ID
+  prvku ve statusu, chybějící will-navigate/setWindowOpenHandler,
+  symlink obcházení isInsideFolder (realpath), IPC čtení/zápis/
+  watch omezeno na .dsl/.json, race v parse() (sekvenční guard),
+  JSON.parse localStorage bez try/catch, open/save bez ošetření
+  chyb, divider offset, dvojklik instalace aktualizace, EXDEV
+  fallback u AppImage, updater streamuje do souboru se stropem
+  500 MB místo držení instalátoru v paměti.
+- Známé zbývající: scan složky blokuje main proces (až 500 souborů
+  synchronně), zvýrazňování celého souboru při scrollu editoru,
+  IPC stále umožňuje číst/zapisovat libovolný .dsl/.json soubor
+  (renderer je lokální, CSP + sandbox drží).
