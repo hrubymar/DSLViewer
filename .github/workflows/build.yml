@@ -3,13 +3,75 @@ name: Build
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
+    inputs:
+      force_release:
+        description: >-
+          Přepsat instalátory v již existujícím release stejné verze
+          (jinak push bez bumpu verze release nepřepíše a skončí chybou)
+        type: boolean
+        default: false
+
+# Serialise runs per ref so two pushes cannot race on the same release.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  # Create (or vet) the release exactly once, before the build matrix,
+  # so matrix jobs never race to create it and a push without a version
+  # bump cannot clobber already-published installers.
+  release:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force_release }}
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            ASSETS=$(gh release view "v$VERSION" --json assets --jq '.assets | length')
+            if [ "$ASSETS" -gt 0 ] && [ "$FORCE" != "true" ]; then
+              echo "::error::Release v$VERSION už existuje a má $ASSETS souborů."
+              echo "Push bez bumpu verze nesmí přepsat publikované instalátory."
+              echo "Bumpněte verzi v package.json, nebo spusťte workflow ručně s force_release=true."
+              exit 1
+            fi
+            echo "Release v$VERSION existuje (souborů: $ASSETS, force=$FORCE), pokračuji."
+          else
+            gh release create "v$VERSION" \
+              --title "DSLViewer $VERSION" --generate-notes
+          fi
+
   build:
+    needs: release
     strategy:
       fail-fast: false
       matrix:
@@ -21,9 +83,12 @@ jobs:
           - os: macos-latest
             artifact: dist/*.dmg
     runs-on: ${{ matrix.os }}
-    # macOS runners sometimes never start; that must not fail the run.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    # No continue-on-error: a macOS build/upload failure must fail the
+    # run visibly instead of silently shipping a release without .dmg.
+    # fail-fast: false still lets the other platforms finish and upload.
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,25 +100,15 @@ jobs:
       - run: npx electron-builder --publish never
       - name: Add installer to the release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+          FORCE: ${{ inputs.force_release }}
         shell: bash
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          # First job to finish creates the release, the others upload
-          # into it. Retry to survive two jobs finishing at the same time.
-          for i in $(seq 1 10); do
-            if gh release view "v$VERSION" >/dev/null 2>&1; then
-              if gh release upload "v$VERSION" ${{ matrix.artifact }} --clobber; then
-                exit 0
-              fi
-            else
-              if gh release create "v$VERSION" ${{ matrix.artifact }} \
-                   --title "DSLViewer $VERSION" --generate-notes; then
-                exit 0
-              fi
-            fi
-            echo "Release v$VERSION busy, retrying..."
-            sleep 15
-          done
-          echo "Could not add installer to release v$VERSION"
-          exit 1
+          # --clobber only on an explicit manual force_release run;
+          # otherwise an existing asset is an error, never overwritten.
+          if [ "$FORCE" = "true" ]; then
+            gh release upload "v$VERSION" ${{ matrix.artifact }} --clobber
+          else
+            gh release upload "v$VERSION" ${{ matrix.artifact }}
+          fi
