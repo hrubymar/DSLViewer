@@ -249,3 +249,15 @@ test('phase 4: !docs and !decisions import, expanded inspection', () => {
   assert.ok(empty.some(v => /Model je prázdný/.test(v.message)));
   assert.ok(empty.some(v => /žádný pohled/.test(v.message)));
 });
+
+test('phase 6: manual layout positions override automatic layout', () => {
+  const { renderSvg } = require('../src/core/layout');
+  const { resolveView } = require('../src/core/workspace');
+  const ws = parseDsl(`workspace "W" {
+    model { user = person "User" sys = softwareSystem "System" user -> sys "Uses" }
+    views { systemContext sys "Context" { include * } }
+  }`);
+  const view = ws.views[0];
+  const svg = renderSvg(ws, view, resolveView(ws, view), { user: { x: 900, y: 700 } });
+  assert.match(svg, /data-id="user" data-x="900" data-y="700"/);
+});

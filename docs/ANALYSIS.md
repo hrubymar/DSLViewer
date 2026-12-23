@@ -558,5 +558,14 @@ Nejdřív tedy golden testy nad fixture, teprve potom UI.
     slova, řetězce, direktivy, šipky, komentáře; světlé i tmavé téma),
     auto-reload otevřeného souboru při změně na disku (s ochranou
     neuložených úprav), nedávné soubory.
-- Další kroky podle roadmapy: fáze 6 (ruční layout diagramů), 7 (CLI +
-  API klient + MCP), 8 (PNG/SVG/statický export, témata).
+- **0.7.0 — fáze 6, první přírůstek + panel**: boční panel souborů jde
+  skrýt i znovu zobrazit (tlačítko Panel, Ctrl+B, menu Zobrazení; zavření
+  už nezahazuje otevřenou složku), strom je sbalitelný po adresářích
+  i souborech (▸/▾, rozbalit/sbalit vše, stav se pamatuje). Ruční layout:
+  prvky v diagramu jdou přetahovat myší, pozice se ukládá per soubor
+  a pohled a přežije restart, „Reset layoutu“ vrátí automatické
+  rozmístění; export SVG/PNG ruční pozice respektuje. Chybí zatím
+  ukládání pozic do Structurizr JSON (x/y u prvků pohledu) a editace
+  hran.
+- Další kroky podle roadmapy: fáze 7 (CLI + API klient + MCP), 8
+  (PNG/SVG/statický export, témata).

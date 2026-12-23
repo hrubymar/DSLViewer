@@ -207,3 +207,18 @@ body[data-theme="light"] #docs-dialog { background: #fff; color: #1c2735; border
 .decision-status { color: #5ea9e6; font-weight: 600; }
 
 header { flex-wrap: wrap; }
+
+/* ------------------------------------------- collapsible tree + panel */
+#btn-toggle-sidebar.active-toggle { background: #2c4a73; color: #fff; }
+.tree-file-row { display: flex; align-items: stretch; }
+.tree-file-row .tree-file { flex: 1; }
+.tree-caret {
+  border: 0; background: transparent; color: inherit; cursor: pointer;
+  padding: 2px 4px; font-size: 12px; opacity: .75;
+}
+button.tree-dir {
+  display: block; width: 100%; text-align: left; border: 0;
+  background: transparent; color: inherit; cursor: pointer; font: inherit;
+}
+#diagram .node { cursor: grab; }
+#diagram .node:hover { filter: brightness(1.06); }

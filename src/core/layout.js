@@ -232,12 +232,23 @@ function nodeSvg(workspace, element, pos) {
   texts.push(`<text x="${cx}" y="${ty + 2}" class="node-type" fill="${st.color}">${esc(typeLabel)}</text>`);
   ty += 22;
   for (const line of descLines) { texts.push(`<text x="${cx}" y="${ty}" class="node-desc" fill="${st.color}">${esc(line)}</text>`); ty += 15; }
-  return `<g class="node" data-id="${esc(element.id)}">${shape}${texts.join('')}</g>`;
+  return `<g class="node" data-id="${esc(element.id)}" data-x="${x}" data-y="${y}">${shape}${texts.join('')}</g>`;
 }
 
-function renderSvg(workspace, view, resolved) {
+function renderSvg(workspace, view, resolved, manualPositions) {
   const layout = layoutView(workspace, resolved, view);
-  const { positions, width, height, boundaryBox, boxes } = layout;
+  const { positions, boundaryBox, boxes } = layout;
+  let { width, height } = layout;
+  // phase 6: manual layout overrides automatic positions
+  if (manualPositions) {
+    for (const [id, pos] of Object.entries(manualPositions)) {
+      if (positions.has(id) && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+        positions.set(id, { x: pos.x, y: pos.y });
+        width = Math.max(width, pos.x + NODE_W + 40);
+        height = Math.max(height, pos.y + NODE_H + 40);
+      }
+    }
+  }
   const byId = new Map(resolved.elements.map(e => [e.id, e]));
   const parts = [];
   parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="Segoe UI, Arial, sans-serif">`);

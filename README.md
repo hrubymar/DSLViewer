@@ -92,6 +92,10 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   dokumentace a ADR s prohlížečem v UI, rozšířená inspekce podle
   originálu, zvýraznění syntaxe v editoru, auto-reload souboru při změně
   na disku a nedávné soubory.
+- **Panel a ruční layout** (0.7.0): boční panel se zobrazuje/skrývá
+  tlačítkem Panel nebo Ctrl+B, strom souborů a pohledů je sbalitelný;
+  prvky diagramu jdou přetahovat myší a pozice se pamatuje per pohled
+  (Reset layoutu v ovládání diagramu).
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor

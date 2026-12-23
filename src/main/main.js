@@ -16,7 +16,7 @@ function parseSource(source, filePath) {
   return parseWorkspaceSource(source, filePath);
 }
 
-function summarize(workspace) {
+function summarize(workspace, manualLayouts) {
   return {
     name: workspace.name,
     description: workspace.description,
@@ -32,7 +32,7 @@ function summarize(workspace) {
       key: view.key,
       type: view.type,
       title: view.title,
-      svg: renderSvg(workspace, view, resolveView(workspace, view)),
+      svg: renderSvg(workspace, view, resolveView(workspace, view), manualLayouts && manualLayouts[view.key]),
     })),
   };
 }
@@ -88,6 +88,7 @@ function createWindow() {
         { label: 'Přiblížit', accelerator: 'CmdOrCtrl+=', click: send('zoom-in') },
         { label: 'Oddálit', accelerator: 'CmdOrCtrl+-', click: send('zoom-out') },
         { label: 'Přizpůsobit oknu', accelerator: 'CmdOrCtrl+0', click: send('zoom-fit') },
+        { label: 'Boční panel souborů', accelerator: 'CmdOrCtrl+B', click: send('toggle-sidebar') },
         { type: 'separator' },
         { role: 'toggleDevTools', label: 'Vývojářské nástroje' },
       ],
@@ -95,9 +96,9 @@ function createWindow() {
   ]));
 }
 
-ipcMain.handle('parse', (_event, source, filePath) => {
+ipcMain.handle('parse', (_event, source, filePath, manualLayouts) => {
   try {
-    return { ok: true, result: summarize(parseSource(source, filePath)) };
+    return { ok: true, result: summarize(parseSource(source, filePath), manualLayouts) };
   } catch (e) {
     return { ok: false, error: e.message };
   }

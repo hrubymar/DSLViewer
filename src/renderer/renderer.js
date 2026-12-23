@@ -148,7 +148,7 @@ editor.addEventListener('keydown', (e) => {
 async function parse() {
   updateLineNumbers();
   updateHighlight();
-  const { ok, result, error } = await window.api.parse(editor.value, currentFile);
+  const { ok, result, error } = await window.api.parse(editor.value, currentFile, manualLayoutsForCurrentFile());
   const problems = $('problems');
   if (!ok) {
     setStatus(`<span class="err">Chyba parsování: ${escapeHtml(error)}</span>`);
@@ -295,10 +295,29 @@ $('export-select').addEventListener('change', (e) => {
 // ------------------------------------------------------------- folder
 let folderData = null;
 
+const collapsedDirs = new Set(JSON.parse(localStorage.getItem('collapsedDirs') || '[]'));
+const collapsedFiles = new Set(JSON.parse(localStorage.getItem('collapsedFiles') || '[]'));
+function persistCollapsed() {
+  localStorage.setItem('collapsedDirs', JSON.stringify([...collapsedDirs]));
+  localStorage.setItem('collapsedFiles', JSON.stringify([...collapsedFiles]));
+}
+function setSidebarVisible(visible) {
+  $('sidebar').hidden = !visible;
+  $('btn-toggle-sidebar').classList.toggle('active-toggle', visible);
+  localStorage.setItem('sidebarVisible', visible ? '1' : '0');
+}
+function toggleSidebar() {
+  if ($('sidebar').hidden && !folderData) { openFolder(); return; }
+  setSidebarVisible($('sidebar').hidden);
+}
+
 function renderFileTree() {
   const tree = $('file-tree');
   const query = $('folder-search').value.trim().toLowerCase();
-  if (!folderData) { tree.innerHTML = ''; return; }
+  if (!folderData) {
+    tree.innerHTML = '<div class="tree-dir">Žádná složka není otevřená. Použij „Otevřít složku“.</div>';
+    return;
+  }
   const parts = [];
   let lastDir = null;
   for (const file of folderData.files) {
@@ -308,18 +327,27 @@ function renderFileTree() {
     const matchingViews = file.views.filter(v =>
       !query || fileMatches || v.title.toLowerCase().includes(query) || v.key.toLowerCase().includes(query));
     if (!fileMatches && !matchingViews.length) continue;
+    const dirKey = file.directory || '';
     if (file.directory !== lastDir) {
       lastDir = file.directory;
-      parts.push(`<div class="tree-dir">${escapeHtml(file.directory || folderData.root.split(/[\\/]/).pop())}</div>`);
+      const dirCollapsed = !query && collapsedDirs.has(dirKey);
+      parts.push(`<button class="tree-dir tree-toggle" data-dir="${escapeHtml(dirKey)}"
+        title="Sbalit/rozbalit adresář">${dirCollapsed ? '▸' : '▾'} ${escapeHtml(file.directory || folderData.root.split(/[\\/]/).pop())}</button>`);
     }
+    if (!query && collapsedDirs.has(dirKey)) continue;
     const isActive = currentFile === file.filePath;
-    parts.push(`<button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
-      ${escapeHtml(file.name)}${file.isFragment ? ' <span class="ws-name">(include)</span>' : ''}
-      ${file.workspaceName && !file.isFragment ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
-      ${file.isFragment && file.includedBy.length ? `<span class="ws-name">zahrnuto v ${escapeHtml(file.includedBy.join(', '))}</span>` : ''}
-      ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
-    </button>`);
-    if (matchingViews.length) {
+    const fileCollapsed = !query && collapsedFiles.has(file.filePath);
+    parts.push(`<div class="tree-file-row">
+      <button class="tree-caret" data-caret="${escapeHtml(file.filePath)}"
+        title="Sbalit/rozbalit pohledy">${matchingViews.length ? (fileCollapsed ? '▸' : '▾') : '·'}</button>
+      <button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
+        ${escapeHtml(file.name)}${file.isFragment ? ' <span class="ws-name">(include)</span>' : ''}
+        ${file.workspaceName && !file.isFragment ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
+        ${file.isFragment && file.includedBy.length ? `<span class="ws-name">zahrnuto v ${escapeHtml(file.includedBy.join(', '))}</span>` : ''}
+        ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
+      </button>
+    </div>`);
+    if (matchingViews.length && !fileCollapsed) {
       parts.push('<div class="tree-views">' + matchingViews.map(v =>
         `<button class="tree-view${isActive && currentViewKey === v.key ? ' active' : ''}"
            data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
@@ -330,6 +358,20 @@ function renderFileTree() {
     : '<div class="tree-dir">Žádné .dsl soubory</div>';
   tree.querySelectorAll('[data-file]').forEach(btn => {
     btn.addEventListener('click', () => openFolderFile(btn.dataset.file, btn.dataset.view || null));
+  });
+  tree.querySelectorAll('[data-dir]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.dir;
+      if (collapsedDirs.has(key)) collapsedDirs.delete(key); else collapsedDirs.add(key);
+      persistCollapsed(); renderFileTree();
+    });
+  });
+  tree.querySelectorAll('[data-caret]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.caret;
+      if (collapsedFiles.has(key)) collapsedFiles.delete(key); else collapsedFiles.add(key);
+      persistCollapsed(); renderFileTree();
+    });
   });
 }
 
@@ -355,7 +397,7 @@ async function openFolder() {
   const data = await window.api.openFolder();
   if (!data) return;
   folderData = data;
-  $('sidebar').hidden = false;
+  setSidebarVisible(true);
   $('folder-name').textContent = data.root;
   $('folder-name').title = data.root;
   renderFileTree();
@@ -369,18 +411,93 @@ $('btn-rescan').addEventListener('click', async () => {
   const data = await window.api.rescanFolder();
   if (data) { folderData = data; renderFileTree(); setStatus(`Složka znovu načtena: ${data.files.length} DSL souborů.`); }
 });
-$('btn-close-folder').addEventListener('click', () => {
-  folderData = null;
-  $('sidebar').hidden = true;
+$('btn-close-folder').addEventListener('click', () => setSidebarVisible(false));
+$('btn-toggle-sidebar').addEventListener('click', toggleSidebar);
+$('btn-expand-all').addEventListener('click', () => {
+  collapsedDirs.clear(); collapsedFiles.clear(); persistCollapsed(); renderFileTree();
+});
+$('btn-collapse-all').addEventListener('click', () => {
+  if (!folderData) return;
+  for (const f of folderData.files) {
+    collapsedDirs.add(f.directory || '');
+    collapsedFiles.add(f.filePath);
+  }
+  persistCollapsed(); renderFileTree();
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+    e.preventDefault(); toggleSidebar();
+  }
 });
 $('folder-search').addEventListener('input', renderFileTree);
+
+// ------------------------------------------------- manual layout (phase 6)
+function manualLayoutsForCurrentFile() {
+  try {
+    const all = JSON.parse(localStorage.getItem('manualLayouts') || '{}');
+    return all[currentFile || 'draft'] || {};
+  } catch { return {}; }
+}
+function saveManualPosition(viewKey, elementId, x, y) {
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem('manualLayouts') || '{}'); } catch {}
+  const fileKey = currentFile || 'draft';
+  all[fileKey] = all[fileKey] || {};
+  all[fileKey][viewKey] = all[fileKey][viewKey] || {};
+  all[fileKey][viewKey][elementId] = { x: Math.round(x), y: Math.round(y) };
+  localStorage.setItem('manualLayouts', JSON.stringify(all));
+}
+$('btn-reset-layout').addEventListener('click', async () => {
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem('manualLayouts') || '{}'); } catch {}
+  const fileKey = currentFile || 'draft';
+  if (all[fileKey]) delete all[fileKey][currentViewKey];
+  localStorage.setItem('manualLayouts', JSON.stringify(all));
+  await parse();
+  setStatus('Ruční rozmístění pohledu zrušeno, použit automatický layout.');
+});
+(() => {
+  let nodeDrag = null;
+  $('diagram').addEventListener('mousedown', (e) => {
+    const node = e.target.closest('.node');
+    if (!node) return;
+    e.preventDefault();
+    e.stopPropagation();
+    nodeDrag = {
+      id: node.dataset.id,
+      startX: e.clientX, startY: e.clientY,
+      origX: Number(node.dataset.x), origY: Number(node.dataset.y),
+      node, moved: false,
+    };
+    node.style.cursor = 'grabbing';
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!nodeDrag) return;
+    const dx = (e.clientX - nodeDrag.startX) / zoom;
+    const dy = (e.clientY - nodeDrag.startY) / zoom;
+    if (Math.abs(dx) + Math.abs(dy) > 2) nodeDrag.moved = true;
+    nodeDrag.node.setAttribute('transform', `translate(${dx} ${dy})`);
+    nodeDrag.dx = dx; nodeDrag.dy = dy;
+  });
+  document.addEventListener('mouseup', async () => {
+    if (!nodeDrag) return;
+    const drag = nodeDrag;
+    nodeDrag = null;
+    if (!drag.moved) return;
+    saveManualPosition(currentViewKey, drag.id,
+      Math.max(0, drag.origX + (drag.dx || 0)),
+      Math.max(0, drag.origY + (drag.dy || 0)));
+    await parse();
+    setStatus(`Prvek ${drag.id} přesunut, pozice uložena pro tento pohled.`);
+  });
+})();
 
 // pan by dragging + ctrl/wheel zoom directly in the diagram
 (() => {
   const viewport = $('diagram-viewport');
   let dragging = null;
   viewport.addEventListener('mousedown', (e) => {
-    if (e.target.closest('#zoom-controls')) return;
+    if (e.target.closest('#zoom-controls') || e.target.closest('.node')) return;
     dragging = { x: e.clientX, y: e.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
   });
   document.addEventListener('mousemove', (e) => {
@@ -556,6 +673,7 @@ window.api.onMenu((action) => {
   else if (action === 'zoom-in') $('btn-zoom-in').click();
   else if (action === 'zoom-out') $('btn-zoom-out').click();
   else if (action === 'zoom-fit') zoomFit();
+  else if (action === 'toggle-sidebar') toggleSidebar();
   else if (action === 'check-update') $('btn-update').click();
 });
 
