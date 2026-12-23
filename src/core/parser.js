@@ -114,7 +114,7 @@ class Parser {
     this.warnings = [];
     this.workspace = {
       name: 'Untitled workspace', description: '',
-      model: { elements: [], relationships: [], deploymentEnvironments: [] },
+      model: { elements: [], relationships: [], deploymentEnvironments: [], impliedRelationships: 'unless' },
       views: [], styles: { elements: [], relationships: [] },
       themes: [], branding: {}, configuration: {}, warnings: this.warnings,
     };
@@ -226,14 +226,27 @@ class Parser {
     if (d.value === '!docs' || d.value === '!decisions' || d.value === '!adrs') {
       const kind = d.value === '!docs' ? 'docs' : 'decisions';
       const arg = this.peek().line === d.line ? this.next() : null;
-      const type = this.peek().line === d.line ? this.next().value : undefined;
+      const type = this.peek().line === d.line && this.peek().type !== '{'
+        ? this.next().value : undefined;
+      const excludes = [];
+      if (this.peek().type === '{') {
+        this.next();
+        while (!this.atEof() && this.peek().type !== '}') {
+          const t = this.peek();
+          if (this.isIdent('exclude')) {
+            this.next();
+            excludes.push(...this.readStrings(4));
+          } else { this.next(); this.skipStatement(t.line); }
+        }
+        this.expect('}');
+      }
       if (!arg) { this.warn(d.line, `${d.value} očekává cestu`); return; }
       if (typeof this.options.docsResolver !== 'function') {
         this.warn(d.line, `${d.value} ${arg.value} nelze načíst (chybí resolver)`);
         return;
       }
       try {
-        const imported = this.options.docsResolver(kind, arg.value, type, d.baseDir);
+        const imported = this.options.docsResolver(kind, arg.value, type, d.baseDir, excludes);
         const parent = this.parentStack[this.parentStack.length - 1] || null;
         const target = parent || this.workspace;
         target.documentation = target.documentation || { sections: [], decisions: [], images: [] };
@@ -420,7 +433,12 @@ class Parser {
 
   registerElement(element) {
     if (this.byId.has(element.id)) {
-      this.warn(element.line, `Duplicitní identifikátor '${element.id}'`);
+      // e.g. anonymous softwareSystem "A" { a = container "A" }:
+      // keep both addressable instead of creating a parent cycle
+      const base = element.id;
+      let n = 2;
+      while (this.byId.has(element.id)) element.id = `${base}_${n++}`;
+      this.warn(element.line, `Duplicitní identifikátor '${base}', použito '${element.id}'`);
     }
     this.byId.set(element.id, element);
     this.workspace.model.elements.push(element);
@@ -719,6 +737,11 @@ class Parser {
       deploymentGroup = this.next().value;
     }
     const args = this.readStrings(6);
+    const trailingTags = [];
+    while (this.peek().type === 'ident' && this.peek().line === kwTok.line &&
+           this.peek(1).type !== 'arrow' && this.peek(1).type !== '=') {
+      trailingTags.push(this.next().value);
+    }
     let instances = null;
     if (this.peek().type === 'number') instances = Number(this.next().value);
 
@@ -764,6 +787,7 @@ class Parser {
       Object.assign(element.properties, archetype.properties);
       element.archetype = archetype.name;
     }
+    element.tags.push(...trailingTags);
     element.tags = [...new Set(element.tags.filter(Boolean))];
     if (deploymentGroup) element.deploymentGroup = deploymentGroup;
     this.registerElement(element);
@@ -823,6 +847,10 @@ class Parser {
     let destination = destTok.value;
     if (destination === 'this' && parent) destination = parent.id;
     let [description, technology, tags] = this.readStrings(3);
+    if (!tags && this.peek().type === 'ident' && this.peek().line === line &&
+        this.peek(1).type !== 'arrow' && this.peek(1).type !== '=') {
+      tags = this.next().value;
+    }
     const relArch = archetypeName ? this.relationshipArchetypes.get(archetypeName) : null;
     if (relArch) {
       if (!description) description = relArch.description;
@@ -857,6 +885,25 @@ class Parser {
   /** Resolve an element reference relative to the enclosing element. */
   resolveReference(ref, parent) {
     if (!ref) return null;
+    const canonical = String(ref).match(/^([A-Za-z ]+):\/\/(.+)$/);
+    if (canonical) {
+      const type = canonical[1].trim().toLowerCase();
+      const segments = canonical[2].split('/').map(x => x.trim()).filter(Boolean);
+      let candidates = this.workspace.model.elements;
+      let current = null;
+      for (const segment of segments) {
+        current = candidates.find(e =>
+          e.name.toLowerCase() === segment.toLowerCase() ||
+          (e.environment && e.environment.toLowerCase() === segment.toLowerCase() && !e.parentId));
+        if (!current) return null;
+        candidates = this.workspace.model.elements.filter(e => e.parentId === current.id);
+      }
+      if (current && current.type.toLowerCase() !== type &&
+          !(type === 'deploymentnode' && current.type === 'Deployment Node')) {
+        // environment segment matched a top node; still return the deepest match
+      }
+      return current;
+    }
     if (this.byId.has(ref)) return this.byId.get(ref);
     let scope = parent;
     while (scope) {
@@ -900,16 +947,29 @@ class Parser {
     if (!mode || mode === 'false' || mode === 'none') return;
     const existing = new Set(this.workspace.model.relationships.map(r => `${r.sourceId}->${r.destinationId}`));
     const ancestors = (el) => {
-      const out = []; let cur = el;
-      while (cur && cur.parentId) { cur = this.byId.get(cur.parentId); if (cur) out.push(cur); }
+      const out = []; const seen = new Set([el.id]); let cur = el;
+      while (cur && cur.parentId && !seen.has(cur.parentId)) {
+        cur = this.byId.get(cur.parentId);
+        if (cur) { out.push(cur); seen.add(cur.id); }
+      }
       return out;
+    };
+    // implied endpoints: element + ancestors; instances imply their
+    // container/system and its ancestors, not deployment-node parents
+    const endpoints = (el) => {
+      if (el.instanceOf && this.byId.has(el.instanceOf)) {
+        const target = this.byId.get(el.instanceOf);
+        return [el, target, ...ancestors(target)];
+      }
+      return [el, ...ancestors(el)].filter(e =>
+        !['Deployment Node', 'Infrastructure Node'].includes(e.type) || e === el);
     };
     const implied = [];
     for (const rel of [...this.workspace.model.relationships]) {
       const s = this.byId.get(rel.sourceId), d = this.byId.get(rel.destinationId);
       if (!s || !d) continue;
-      for (const sa of [s, ...ancestors(s)]) {
-        for (const da of [d, ...ancestors(d)]) {
+      for (const sa of endpoints(s)) {
+        for (const da of endpoints(d)) {
           if (sa.id === da.id) continue;
           const key = `${sa.id}->${da.id}`;
           if (existing.has(key)) continue;
@@ -953,6 +1013,11 @@ class Parser {
         continue;
       }
       if (kw === 'terminology') { this.next(); this.skipBlock(); continue; }
+      if (kw === 'properties') {
+        this.next();
+        this.workspace.viewProperties = this.parseProperties();
+        continue;
+      }
       if (kw === 'defaultview') {
         this.next();
         const v = this.next();
@@ -1084,8 +1149,12 @@ class Parser {
       if (kw === 'properties') { this.next(); view.properties = this.parseProperties(); continue; }
       if (kw === 'plantuml' || kw === 'mermaid' || kw === 'kroki' || kw === 'image') {
         this.next();
-        const [v] = this.readStrings(1);
-        view.imageSource = v || '';
+        view.imageType = kw;
+        const parts = [];
+        while (this.peek().line === t.line && this.peek().type !== '}' && !this.atEof()) {
+          parts.push(this.next().value);
+        }
+        view.imageSource = parts.join(' ');
         this.skipBlock();
         continue;
       }
@@ -1200,10 +1269,12 @@ function mergeWorkspaces(target, parent, parser) {
   }
   const viewKeys = new Set(target.views.map(v => v.key));
   for (const view of parent.views) if (!viewKeys.has(view.key)) target.views.push(view);
-  target.styles.elements.push(...parent.styles.elements);
-  target.styles.relationships.push(...parent.styles.relationships);
-  target.themes.push(...parent.themes);
-  Object.assign(target.properties, parent.properties);
+  target.styles.elements.push(...((parent.styles || {}).elements || []));
+  target.styles.relationships.push(...((parent.styles || {}).relationships || []));
+  target.themes.push(...(parent.themes || []));
+  target.properties = target.properties || {};
+  Object.assign(target.properties, parent.properties || {});
+  if (!target.documentation && parent.documentation) target.documentation = parent.documentation;
 }
 
 module.exports = { parseDsl, Parser, ELEMENT_KEYWORDS, mergeWorkspaces };

@@ -20,9 +20,9 @@ function parseWorkspaceSource(source, filePath) {
   }
   return parseDsl(source, {
     includeResolver: createIncludeResolver(baseDir),
-    docsResolver: (kind, src, type, includeBaseDir) => {
+    docsResolver: (kind, src, type, includeBaseDir, excludes) => {
       const target = path.resolve(includeBaseDir || baseDir, src);
-      return kind === 'docs' ? importDocumentation(target) : importDecisions(target, type);
+      return kind === 'docs' ? importDocumentation(target, excludes) : importDecisions(target, type, excludes);
     },
     extendsResolver: (src, includeBaseDir) => {
       if (/^https?:\/\//i.test(src)) {

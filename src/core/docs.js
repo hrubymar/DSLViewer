@@ -38,8 +38,16 @@ function orderOf(filePath, fallback) {
 }
 
 /** !docs <path>: sections from Markdown files. */
-function importDocumentation(target) {
-  const sections = markdownFiles(target).map((filePath, index) => {
+function excluded(filePath, excludes) {
+  const name = path.basename(filePath);
+  return (excludes || []).some(pattern => {
+    const regex = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+    return regex.test(name);
+  });
+}
+
+function importDocumentation(target, excludes) {
+  const sections = markdownFiles(target).filter(f => !excluded(f, excludes)).map((filePath, index) => {
     const content = fs.readFileSync(filePath, 'utf8');
     return {
       order: orderOf(filePath, index + 1),
@@ -53,8 +61,8 @@ function importDocumentation(target) {
 }
 
 /** !decisions <path> [adrtools|madr|log4brains]: ADR Markdown files. */
-function importDecisions(target, type) {
-  const decisions = markdownFiles(target)
+function importDecisions(target, type, excludes) {
+  const decisions = markdownFiles(target).filter(f => !excluded(f, excludes))
     .filter(f => /^\d+/.test(path.basename(f)) || /adr/i.test(path.basename(f)))
     .map((filePath, index) => {
       const content = fs.readFileSync(filePath, 'utf8');

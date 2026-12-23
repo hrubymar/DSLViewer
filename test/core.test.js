@@ -14,7 +14,7 @@ test('parses getting-started example', () => {
   const ws = parseDsl(example('getting-started.dsl'));
   assert.strictEqual(ws.name, 'Getting Started');
   assert.strictEqual(ws.model.elements.length, 6);
-  assert.strictEqual(ws.model.relationships.length, 5);
+  assert.strictEqual(ws.model.relationships.filter(r => !r.implied).length, 5);
   assert.strictEqual(ws.views.length, 2);
   const db = ws.model.elements.find(e => e.id === 'database');
   assert.strictEqual(db.technology, 'PostgreSQL');

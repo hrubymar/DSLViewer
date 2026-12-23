@@ -50,5 +50,5 @@
     "start": "electron .",
     "test": "node --test \"test/*.test.js\""
   },
-  "version": "0.6.0"
+  "version": "0.6.1"
 }
