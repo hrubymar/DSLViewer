@@ -7,37 +7,47 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header>
+<header id="ribbon">
   <div class="brand">DSL<span>Viewer</span> <span id="version-badge" class="version-badge"></span></div>
-  <button id="btn-open">Otevřít</button>
-  <button id="btn-toggle-sidebar" title="Zobrazit/skrýt boční panel (Ctrl+B)">Panel</button>
-  <button id="btn-open-folder">Otevřít složku</button>
-  <select id="recent-select" title="Nedávné soubory"><option value="">Nedávné…</option></select>
-  <button id="btn-docs" title="Dokumentace a ADR">Dokumentace</button>
-  <button id="btn-save">Uložit</button>
-  <select id="example-select" title="Příklady">
-    <option value="">Příklad…</option>
-    <option value="getting-started">Getting Started</option>
-    <option value="big-bank">Big Bank plc</option>
-  </select>
+  <div class="ribbon-group">
+    <button id="btn-open" title="Otevřít soubor (Ctrl+O)"><span class="ribbon-icon">📂</span>Otevřít</button>
+    <button id="btn-open-folder" title="Otevřít složku (Ctrl+Shift+O)"><span class="ribbon-icon">🗂</span>Složka</button>
+    <button id="btn-save" title="Uložit (Ctrl+S)"><span class="ribbon-icon">💾</span>Uložit</button>
+    <select id="recent-select" title="Nedávné soubory"><option value="">Nedávné…</option></select>
+    <select id="example-select" title="Příklady">
+      <option value="">Příklad…</option>
+      <option value="getting-started">Getting Started</option>
+      <option value="big-bank">Big Bank plc</option>
+    </select>
+    <span class="ribbon-label">Soubor</span>
+  </div>
+  <div class="ribbon-group">
+    <select id="view-select" title="Pohled"></select>
+    <button id="btn-docs" title="Dokumentace a ADR"><span class="ribbon-icon">📖</span>Dokumentace</button>
+    <span class="ribbon-label">Pohled</span>
+  </div>
+  <div class="ribbon-group">
+    <select id="export-select" title="Export">
+      <option value="">Export…</option>
+      <option value="svg">SVG</option>
+      <option value="png">PNG</option>
+      <option value="mermaid">Mermaid</option>
+      <option value="plantuml">PlantUML (C4)</option>
+      <option value="dot">Graphviz DOT</option>
+      <option value="json">Structurizr JSON</option>
+      <option value="websequencediagrams">WebSequenceDiagrams</option>
+      <option value="ilograph">Ilograph (YAML)</option>
+      <option value="theme">Téma (JSON)</option>
+      <option value="dsl">DSL</option>
+    </select>
+    <span class="ribbon-label">Export</span>
+  </div>
   <div class="spacer"></div>
-  <label class="view-label" for="view-select">Pohled</label>
-  <select id="view-select"></select>
-  <select id="export-select" title="Export">
-    <option value="">Export…</option>
-    <option value="svg">SVG</option>
-    <option value="png">PNG</option>
-    <option value="mermaid">Mermaid</option>
-    <option value="plantuml">PlantUML (C4)</option>
-    <option value="dot">Graphviz DOT</option>
-    <option value="json">Structurizr JSON</option>
-    <option value="websequencediagrams">WebSequenceDiagrams</option>
-    <option value="ilograph">Ilograph (YAML)</option>
-    <option value="theme">Téma (JSON)</option>
-    <option value="dsl">DSL</option>
-  </select>
-  <button id="btn-update" title="Zkontrolovat aktualizace">Aktualizace</button>
-  <button id="btn-settings" title="Nastavení">⚙ Nastavení</button>
+  <div class="ribbon-group">
+    <button id="btn-update" title="Zkontrolovat aktualizace"><span class="ribbon-icon">⟳</span>Aktualizace</button>
+    <button id="btn-settings" title="Nastavení"><span class="ribbon-icon">⚙</span>Nastavení</button>
+    <span class="ribbon-label">Aplikace</span>
+  </div>
 </header>
 <div id="update-banner" hidden>
   <span id="update-text"></span>
@@ -45,6 +55,12 @@
   <button id="btn-dismiss-update">Později</button>
 </div>
 <main>
+  <nav id="activity-bar">
+    <button id="activity-explorer" title="Průzkumník souborů (Ctrl+B)">🗂</button>
+    <button id="activity-docs" title="Dokumentace a ADR">📖</button>
+    <div class="spacer"></div>
+    <button id="activity-settings" title="Nastavení">⚙</button>
+  </nav>
   <aside id="sidebar" hidden>
     <div class="pane-title sidebar-title">
       <span id="folder-name">Složka</span>
@@ -55,6 +71,7 @@
     </div>
     <input id="folder-search" type="search" placeholder="Hledat soubor nebo pohled…">
     <div id="file-tree"></div>
+    <div id="sidebar-resizer" title="Změnit šířku panelu"></div>
   </aside>
   <section class="editor-pane">
     <div class="pane-title"><span id="file-name">workspace.dsl</span><span id="dirty"></span></div>
@@ -73,13 +90,13 @@
     <div class="pane-title" id="diagram-title">Diagram</div>
     <div id="diagram-viewport">
       <div id="diagram"></div>
-      <div id="zoom-controls">
+    </div>
+    <div id="zoom-controls">
         <button id="btn-zoom-out" title="Oddálit">−</button>
         <span id="zoom-level">100 %</span>
         <button id="btn-zoom-in" title="Přiblížit">+</button>
         <button id="btn-zoom-fit" title="Přizpůsobit oknu">Fit</button>
         <button id="btn-reset-layout" title="Zrušit ruční rozmístění tohoto pohledu">Reset layoutu</button>
-      </div>
     </div>
   </section>
 </main>

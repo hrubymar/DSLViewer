@@ -106,6 +106,11 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   Chyby a varování z parsování označují řádky v editoru (tečka v liště
   + podbarvení řádku), najetí ukáže bublinu s textem. Sekce podle
   složených závorek jdou sbalovat šipkami v liště editoru.
+- **Rozhraní** (0.10.0): zjednodušený ribbon nahoře (skupiny Soubor /
+  Pohled / Export / Aplikace), boční panel ve stylu VS Code (activity
+  bar s ikonami, nastavitelná šířka tažením, strom s hover/active
+  zvýrazněním) a ovládání zobrazení pevně ukotvené vpravo dole
+  v diagramu, takže při scrollování nemizí.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor

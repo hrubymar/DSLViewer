@@ -458,7 +458,7 @@ function persistCollapsed() {
 }
 function setSidebarVisible(visible) {
   $('sidebar').hidden = !visible;
-  $('btn-toggle-sidebar').classList.toggle('active-toggle', visible);
+  $('activity-explorer').classList.toggle('active', visible);
   localStorage.setItem('sidebarVisible', visible ? '1' : '0');
 }
 function toggleSidebar() {
@@ -567,7 +567,29 @@ $('btn-rescan').addEventListener('click', async () => {
   if (data) { folderData = data; renderFileTree(); setStatus(`Složka znovu načtena: ${data.files.length} DSL souborů.`); }
 });
 $('btn-close-folder').addEventListener('click', () => setSidebarVisible(false));
-$('btn-toggle-sidebar').addEventListener('click', toggleSidebar);
+$('activity-explorer').addEventListener('click', toggleSidebar);
+$('activity-docs').addEventListener('click', openDocs);
+$('activity-settings').addEventListener('click', () => $('btn-settings').click());
+// VS Code-style sidebar resize
+(() => {
+  const saved = Number(localStorage.getItem('sidebarWidth'));
+  if (saved >= 180 && saved <= 560) $('sidebar').style.width = `${saved}px`;
+  let resizing = null;
+  $('sidebar-resizer').addEventListener('mousedown', (e) => {
+    resizing = { x: e.clientX, width: $('sidebar').offsetWidth };
+    e.preventDefault();
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!resizing) return;
+    const width = Math.min(560, Math.max(180, resizing.width + e.clientX - resizing.x));
+    $('sidebar').style.width = `${width}px`;
+  });
+  document.addEventListener('mouseup', () => {
+    if (!resizing) return;
+    localStorage.setItem('sidebarWidth', String($('sidebar').offsetWidth));
+    resizing = null;
+  });
+})();
 $('btn-expand-all').addEventListener('click', () => {
   collapsedDirs.clear(); collapsedFiles.clear(); persistCollapsed(); renderFileTree();
 });
