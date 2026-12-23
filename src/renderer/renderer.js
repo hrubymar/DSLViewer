@@ -300,7 +300,7 @@ editor.addEventListener('keydown', (e) => {
 async function parse() {
   updateLineNumbers();
   updateHighlight();
-  const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile());
+  const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
   const problems = $('problems');
   if (!ok) {
     setLineDiagnostics([], error);
@@ -339,8 +339,14 @@ async function parse() {
   localStorage.setItem('draft', getEditorSource());
 }
 
-function showView() {
-  const view = currentViews.find(v => v.key === currentViewKey);
+async function showView() {
+  let view = currentViews.find(v => v.key === currentViewKey);
+  if (view && !view.svg) {
+    setStatus('Vykresluji pohled…');
+    await new Promise(r => requestAnimationFrame(r));
+    await parse();
+    view = currentViews.find(v => v.key === currentViewKey);
+  }
   $('diagram-title').textContent = view ? view.title : 'Diagram (žádný pohled)';
   $('diagram').innerHTML = view ? view.svg : '<p style="color:#556;padding:20px">Přidej do DSL sekci views.</p>';
   applyZoom();
@@ -531,6 +537,16 @@ function renderFileTree() {
 }
 
 async function openFolderFile(filePath, viewKey) {
+  // Clicking another view of the already-open file must not re-read
+  // and re-parse the whole workspace.
+  if (filePath === currentFile && !isDirty) {
+    if (viewKey) currentViewKey = viewKey;
+    $('view-select').value = currentViewKey || '';
+    await showView();
+    zoomFit();
+    renderFileTree();
+    return;
+  }
   try {
     const file = await window.api.readFolderFile(filePath);
     currentFile = file.filePath;

@@ -16,7 +16,7 @@ function parseSource(source, filePath) {
   return parseWorkspaceSource(source, filePath);
 }
 
-function summarize(workspace, manualLayouts) {
+function summarize(workspace, manualLayouts, onlyViewKey) {
   return {
     name: workspace.name,
     description: workspace.description,
@@ -28,11 +28,15 @@ function summarize(workspace, manualLayouts) {
       views: workspace.views.length,
     },
     documentation: workspace.documentation || null,
-    views: workspace.views.map(view => ({
+    // Render only the requested view (or the first): rendering every
+    // view of a large workspace on each parse froze the UI.
+    views: workspace.views.map((view, index) => ({
       key: view.key,
       type: view.type,
       title: view.title,
-      svg: renderSvg(workspace, view, resolveView(workspace, view), manualLayouts && manualLayouts[view.key]),
+      svg: (onlyViewKey ? view.key === onlyViewKey : index === 0)
+        ? renderSvg(workspace, view, resolveView(workspace, view), manualLayouts && manualLayouts[view.key])
+        : null,
     })),
   };
 }
@@ -96,9 +100,9 @@ function createWindow() {
   ]));
 }
 
-ipcMain.handle('parse', (_event, source, filePath, manualLayouts) => {
+ipcMain.handle('parse', (_event, source, filePath, manualLayouts, onlyViewKey) => {
   try {
-    return { ok: true, result: summarize(parseSource(source, filePath), manualLayouts) };
+    return { ok: true, result: summarize(parseSource(source, filePath), manualLayouts, onlyViewKey) };
   } catch (e) {
     return { ok: false, error: e.message };
   }

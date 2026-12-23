@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
-  parse: (source, filePath, manualLayouts) => ipcRenderer.invoke('parse', source, filePath, manualLayouts),
+  parse: (source, filePath, manualLayouts, onlyViewKey) => ipcRenderer.invoke('parse', source, filePath, manualLayouts, onlyViewKey),
   openFile: () => ipcRenderer.invoke('open-file'),
   openFolder: () => ipcRenderer.invoke('open-folder'),
   rescanFolder: () => ipcRenderer.invoke('rescan-folder'),
