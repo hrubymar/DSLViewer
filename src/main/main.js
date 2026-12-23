@@ -13,6 +13,15 @@ const { FORMATS } = require('../core/exporters');
 let mainWindow = null;
 
 function summarize(workspace, manualLayouts, onlyViewKey) {
+  // A file without views still deserves a diagram: synthesize one with
+  // all elements and dashed parent (containment) links.
+  if (!workspace.views.length && workspace.model.elements.length) {
+    workspace = { ...workspace, views: [{
+      key: '__components', type: 'components-auto',
+      title: 'Komponenty (automaticky)', include: ['*'], exclude: [],
+      autoLayout: { direction: 'lr' },
+    }] };
+  }
   return {
     name: workspace.name,
     description: workspace.description,

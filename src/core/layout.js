@@ -231,6 +231,59 @@ function nodeSvg(workspace, element, pos) {
   return `<g class="node" data-id="${esc(element.id)}" data-x="${x}" data-y="${y}">${shape}${iconSvg(element, x + 22, y + 22, st.color)}${texts.join('')}</g>`;
 }
 
+/**
+ * Orthogonal (Manhattan) routing: every segment horizontal or vertical,
+ * starting and ending exactly on the node borders so lines never enter
+ * the boxes. Dummy waypoints from the layered layout become elbows.
+ */
+function orthogonalRoute(s, d, routed, direction) {
+  const horizontal = direction === 'lr' || direction === 'rl';
+  const sc = { x: s.x + NODE_W / 2, y: s.y + NODE_H / 2 };
+  const dc = { x: d.x + NODE_W / 2, y: d.y + NODE_H / 2 };
+  if (s === d || (s.x === d.x && s.y === d.y)) {
+    return [
+      { x: s.x + NODE_W, y: sc.y - 18 },
+      { x: s.x + NODE_W + 36, y: sc.y - 18 },
+      { x: s.x + NODE_W + 36, y: sc.y + 18 },
+      { x: s.x + NODE_W + 8, y: sc.y + 18 },
+    ];
+  }
+  const waypoints = routed && routed.length > 2 ? routed.slice(1, -1) : [];
+  const points = [];
+  if (horizontal) {
+    const forward = dc.x >= sc.x;
+    const start = { x: forward ? s.x + NODE_W : s.x, y: sc.y };
+    const end = { x: forward ? d.x - 8 : d.x + NODE_W + 8, y: dc.y };
+    points.push(start);
+    let cur = start;
+    for (const wp of [...waypoints, end]) {
+      if (Math.abs(wp.y - cur.y) > 1) {
+        const midX = cur.x + (wp.x - cur.x) / 2;
+        points.push({ x: midX, y: cur.y }, { x: midX, y: wp.y });
+      }
+      points.push({ x: wp.x, y: wp.y });
+      cur = wp;
+    }
+  } else {
+    const forward = dc.y >= sc.y;
+    const start = { x: sc.x, y: forward ? s.y + NODE_H : s.y };
+    const end = { x: dc.x, y: forward ? d.y - 8 : d.y + NODE_H + 8 };
+    points.push(start);
+    let cur = start;
+    for (const wp of [...waypoints, end]) {
+      if (Math.abs(wp.x - cur.x) > 1) {
+        const midY = cur.y + (wp.y - cur.y) / 2;
+        points.push({ x: cur.x, y: midY }, { x: wp.x, y: midY });
+      }
+      points.push({ x: wp.x, y: wp.y });
+      cur = wp;
+    }
+  }
+  // drop consecutive duplicates / collinear points
+  return points.filter((pt, i) => i === 0 ||
+    Math.abs(pt.x - points[i - 1].x) > 0.5 || Math.abs(pt.y - points[i - 1].y) > 0.5);
+}
+
 function renderSvg(workspace, view, resolved, manualPositions) {
   const layout = layoutView(workspace, resolved, view);
   const { positions, boundaryBox, boxes } = layout;
@@ -286,26 +339,10 @@ function renderSvg(workspace, view, resolved, manualPositions) {
     const s = positions.get(rel.sourceId), d = positions.get(rel.destinationId);
     if (!s || !d) continue;
     const st = relationshipStyleFor(workspace, rel);
-    let points = (edgePaths && edgePaths.get(rel.id)) || [
-      { x: s.x + NODE_W / 2, y: s.y + NODE_H / 2 },
-      { x: d.x + NODE_W / 2, y: d.y + NODE_H / 2 },
-    ];
-    // trim ends to node borders approximately
-    const trim = (from, to, amount) => {
-      const dx = to.x - from.x, dy = to.y - from.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const t = Math.min(amount, len / 2 - 2) / len;
-      return { x: from.x + dx * t, y: from.y + dy * t };
-    };
-    if (points.length >= 2) {
-      const first = points[0], second = points[1];
-      const last = points[points.length - 1], prev = points[points.length - 2];
-      const trimS = Math.abs(second.x - first.x) > Math.abs(second.y - first.y) ? NODE_W / 2 : NODE_H / 2;
-      const trimD = (Math.abs(last.x - prev.x) > Math.abs(last.y - prev.y) ? NODE_W / 2 : NODE_H / 2) + 8;
-      points = [trim(first, second, trimS), ...points.slice(1, -1), trim(last, prev, trimD)];
-    }
+    const routed = (edgePaths && edgePaths.get(rel.id)) || null;
+    const points = orthogonalRoute(s, d, routed, view.autoLayout?.direction);
     const pointsAttr = points.map(p => `${Math.round(p.x)},${Math.round(p.y)}`).join(' ');
-    parts.push(`<polyline class="edge" data-id="${esc(rel.id)}" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}" points="${pointsAttr}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
+    parts.push(`<polyline class="edge" data-id="${esc(rel.id)}" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}" points="${pointsAttr}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed || rel.tags?.includes('Containment') ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
     // label at the middle of the routed path
     let total = 0;
     const segments = [];

@@ -46,19 +46,25 @@ function highlightDsl(source) {
     return out + escapeHtml(line.slice(last));
   }).join('\n');
 }
+function syncHighlightScroll() {
+  // transform, not scrollTop: the highlight layer's scrollHeight is
+  // smaller than the textarea's, so scrollTop clamps near the file end
+  // and the two layers drift apart (doubled text)
+  $('highlight-code').style.transform =
+    `translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`;
+}
 function updateHighlight() {
   const highlight = $('highlight');
   const visible = visibleLines();
   const highlighted = highlightDsl(editor.value).split('\n');
-  highlight.innerHTML = highlighted.map((html, i) => {
+  $('highlight-code').innerHTML = highlighted.map((html, i) => {
     const orig = visible[i] ? visible[i].orig : i + 1;
     const diags = lineDiagnostics.get(orig) || [];
     const cls = diags.some(d => d.severity === 'error') ? 'line-error'
       : diags.length ? 'line-warning' : '';
     return cls ? `<span class="${cls}">${html || ' '}</span>` : html;
   }).join('\n') + '\n';
-  highlight.scrollTop = editor.scrollTop;
-  highlight.scrollLeft = editor.scrollLeft;
+  syncHighlightScroll();
 }
 
 // ------------------------------------------------------ recent files
@@ -283,8 +289,7 @@ editor.addEventListener('scroll', () => {
   // only sync positions; re-highlighting the whole file on scroll was
   // the main source of editor jank on large workspaces
   $('gutter').scrollTop = editor.scrollTop;
-  $('highlight').scrollTop = editor.scrollTop;
-  $('highlight').scrollLeft = editor.scrollLeft;
+  syncHighlightScroll();
 });
 editor.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') {

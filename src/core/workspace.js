@@ -110,6 +110,13 @@ function resolveView(workspace, view) {
       }
       break;
     }
+    case 'components-auto': {
+      // file without views: show every element; parent links are added
+      // below as dashed containment relationships
+      elements.filter(e => e.type !== 'Group' && e.type !== 'Deployment Group')
+        .forEach(e => add(e.id));
+      break;
+    }
     case 'deployment': {
       const inEnv = elements.filter(e => e.environment && view.environment &&
         e.environment.toLowerCase() === String(view.environment).toLowerCase() && e.type !== 'Deployment Group');
