@@ -88,6 +88,10 @@ Formáty: `mermaid`, `plantuml` (C4-PlantUML), `dot` (Graphviz), `svg`,
   `!element`, lokální `workspace extends`, exporty WebSequenceDiagrams,
   Ilograph a téma JSON, legenda v PlantUML. Postup je v `docs/ANALYSIS.md`
   kapitola 10.
+- **Fáze 4–5 z analýzy** (0.6.0): `!docs`/`!decisions` import Markdown
+  dokumentace a ADR s prohlížečem v UI, rozšířená inspekce podle
+  originálu, zvýraznění syntaxe v editoru, auto-reload souboru při změně
+  na disku a nedávné soubory.
 - **Automatické aktualizace** (od 0.2.0): aplikace po startu a každých 6 hodin
   zkontroluje nejnovější GitHub Release v `hrubymar/DSLViewer`; když je novější
   verze, ukáže banner a tlačítkem **Stáhnout a nainstalovat** stáhne instalátor

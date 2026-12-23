@@ -215,3 +215,37 @@ test('phase 3: websequencediagrams, ilograph and theme exporters', () => {
   assert.strictEqual(JSON.parse(exportTheme(ws)).elements[0].tag, 'Person');
   assert.match(exportPlantUml(ws, ws.views[0]), /SHOW_LEGEND\(\)/);
 });
+
+test('phase 4: !docs and !decisions import, expanded inspection', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { loadWorkspaceFile } = require('../src/core/load');
+  const { inspectWorkspace } = require('../src/core/workspace');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-docs-'));
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.mkdirSync(path.join(root, 'adr'));
+  fs.writeFileSync(path.join(root, 'docs', '01-context.md'), '# Context\n\nText.');
+  fs.writeFileSync(path.join(root, 'docs', '02-scope.md'), '# Scope\n\nMore.');
+  fs.writeFileSync(path.join(root, 'adr', '0001-use-node.md'),
+    '# 1. Use Node.js\n\nDate: 2026-12-23\n\n## Status\n\nAccepted\n\n## Context\n\nWhy.');
+  fs.writeFileSync(path.join(root, 'workspace.dsl'), `workspace "W" {
+    !docs docs
+    !decisions adr
+    model {
+      user = person "User"
+      sys = softwareSystem "System" "Desc"
+      user -> sys "Uses"
+    }
+    views { systemContext sys "Context" { include * } }
+  }`);
+  const ws = loadWorkspaceFile(path.join(root, 'workspace.dsl'));
+  assert.deepStrictEqual(ws.documentation.sections.map(s => s.title), ['Context', 'Scope']);
+  assert.strictEqual(ws.documentation.decisions[0].title, 'Use Node.js');
+  assert.strictEqual(ws.documentation.decisions[0].status, 'Accepted');
+  const violations = inspectWorkspace(ws);
+  assert.ok(violations.some(v => /nemá popis/.test(v.message))); // person without description
+  const empty = inspectWorkspace(parseDsl('workspace "E" { model {} views {} }'));
+  assert.ok(empty.some(v => /Model je prázdný/.test(v.message)));
+  assert.ok(empty.some(v => /žádný pohled/.test(v.message)));
+});

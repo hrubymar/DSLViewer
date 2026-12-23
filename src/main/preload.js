@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('api', {
   openFolder: () => ipcRenderer.invoke('open-folder'),
   rescanFolder: () => ipcRenderer.invoke('rescan-folder'),
   readFolderFile: (filePath) => ipcRenderer.invoke('read-folder-file', filePath),
+  watchFile: (filePath) => ipcRenderer.invoke('watch-file', filePath),
+  readFilePath: (filePath) => ipcRenderer.invoke('read-file-path', filePath),
+  onFileChanged: (callback) => ipcRenderer.on('file-changed', (_e, data) => callback(data)),
   saveFile: (filePath, content) => ipcRenderer.invoke('save-file', filePath, content),
   exportDiagram: (format, source, filePath, viewKey) =>
     ipcRenderer.invoke('export', format, source, filePath, viewKey),

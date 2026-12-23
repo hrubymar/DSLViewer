@@ -6,16 +6,134 @@ let currentViews = [];
 let currentViewKey = null;
 let zoom = 1;
 let parseTimer = null;
+let currentDocumentation = null;
+let isDirty = false;
 
 function setStatus(html) { $('status').innerHTML = html; }
-function setDirty(dirty) { $('dirty').textContent = dirty ? '● neuloženo' : ''; }
+function setDirty(dirty) {
+  isDirty = dirty;
+  $('dirty').textContent = dirty ? '● neuloženo' : '';
+}
+
+// ------------------------------------------------- syntax highlighting
+const DSL_KEYWORDS = new Set(('workspace model views configuration archetypes group person ' +
+  'softwaresystem container component deploymentenvironment deploymentnode infrastructurenode ' +
+  'containerinstance softwaresysteminstance deploymentgroup element systemlandscape systemcontext ' +
+  'deployment dynamic filtered custom image include exclude autolayout animation title description ' +
+  'styles element relationship tags tag technology url properties perspectives healthcheck ' +
+  'impliedrelationships enterprise terminology branding themes theme defaultview docs decisions').split(' '));
+function highlightDsl(source) {
+  const pattern = new RegExp(
+    '("[^"]*")' +                      // string
+    '|(//.*$|#.*$)' +                  // comment
+    '|(![A-Za-z]+)' +                  // directive
+    '|(--[A-Za-z]+->|->)' +            // arrow
+    '|\\b([A-Za-z][A-Za-z0-9]*)\\b', 'gm');
+  return source.split('\n').map(line => {
+    let out = '';
+    let last = 0;
+    for (const m of line.matchAll(pattern)) {
+      out += escapeHtml(line.slice(last, m.index));
+      const [match, str, comment, directive, arrow, word] = m;
+      if (str) out += `<span class="tok-str">${escapeHtml(str)}</span>`;
+      else if (comment) out += `<span class="tok-com">${escapeHtml(comment)}</span>`;
+      else if (directive) out += `<span class="tok-dir">${escapeHtml(directive)}</span>`;
+      else if (arrow) out += `<span class="tok-arrow">${escapeHtml(arrow)}</span>`;
+      else if (word && DSL_KEYWORDS.has(word.toLowerCase())) out += `<span class="tok-kw">${escapeHtml(word)}</span>`;
+      else out += escapeHtml(match);
+      last = m.index + match.length;
+    }
+    return out + escapeHtml(line.slice(last));
+  }).join('\n');
+}
+function updateHighlight() {
+  const highlight = $('highlight');
+  highlight.innerHTML = highlightDsl(editor.value) + '\n';
+  highlight.scrollTop = editor.scrollTop;
+  highlight.scrollLeft = editor.scrollLeft;
+}
+
+// ------------------------------------------------------ recent files
+function rememberRecent(filePath) {
+  if (!filePath) return;
+  let recent = [];
+  try { recent = JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch {}
+  recent = [filePath, ...recent.filter(f => f !== filePath)].slice(0, 10);
+  localStorage.setItem('recentFiles', JSON.stringify(recent));
+  renderRecent();
+}
+function renderRecent() {
+  let recent = [];
+  try { recent = JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch {}
+  $('recent-select').innerHTML = '<option value="">Nedávné…</option>' + recent.map(f =>
+    `<option value="${escapeHtml(f)}">${escapeHtml(f.split(/[\\/]/).pop())}</option>`).join('');
+}
+
+// ------------------------------------------- documentation / ADR view
+function renderMarkdown(md) {
+  const lines = String(md || '').split('\n');
+  const out = [];
+  let inCode = false, inList = false;
+  const inline = (text) => escapeHtml(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  for (const line of lines) {
+    if (line.startsWith('```')) {
+      out.push(inCode ? '</pre>' : '<pre>');
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) { out.push(escapeHtml(line)); continue; }
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      if (inList) { out.push('</ul>'); inList = false; }
+      const level = Math.min(heading[1].length + 1, 4);
+      out.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+      continue;
+    }
+    const item = line.match(/^\s*[-*]\s+(.+)$/);
+    if (item) {
+      if (!inList) { out.push('<ul>'); inList = true; }
+      out.push(`<li>${inline(item[1])}</li>`);
+      continue;
+    }
+    if (inList) { out.push('</ul>'); inList = false; }
+    if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (inList) out.push('</ul>');
+  if (inCode) out.push('</pre>');
+  return out.join('\n');
+}
+function openDocs() {
+  const docs = currentDocumentation;
+  const parts = [];
+  if (!docs || (!(docs.sections || []).length && !(docs.decisions || []).length)) {
+    parts.push('<p>Workspace nemá importovanou dokumentaci. Přidej do DSL ' +
+      '<code>!docs &lt;adresář&gt;</code> nebo <code>!decisions &lt;adresář&gt;</code>.</p>');
+  }
+  for (const section of (docs && docs.sections) || []) {
+    parts.push(renderMarkdown(section.content));
+  }
+  for (const decision of (docs && docs.decisions) || []) {
+    parts.push(`<h2>${escapeHtml(decision.id)}. ${escapeHtml(decision.title)}</h2>` +
+      `<p><span class="decision-status">${escapeHtml(decision.status)}</span>` +
+      (decision.date ? ` · ${escapeHtml(decision.date)}` : '') + '</p>' +
+      renderMarkdown(decision.content));
+  }
+  $('docs-content').innerHTML = parts.join('\n');
+  $('docs-overlay').hidden = false;
+}
 
 function updateLineNumbers() {
   const count = editor.value.split('\n').length;
   $('line-numbers').textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n');
   $('line-numbers').scrollTop = editor.scrollTop;
 }
-editor.addEventListener('scroll', () => { $('line-numbers').scrollTop = editor.scrollTop; });
+editor.addEventListener('scroll', () => {
+  $('line-numbers').scrollTop = editor.scrollTop;
+  updateHighlight();
+});
 editor.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') {
     e.preventDefault();
@@ -29,6 +147,7 @@ editor.addEventListener('keydown', (e) => {
 
 async function parse() {
   updateLineNumbers();
+  updateHighlight();
   const { ok, result, error } = await window.api.parse(editor.value, currentFile);
   const problems = $('problems');
   if (!ok) {
@@ -38,6 +157,7 @@ async function parse() {
     return;
   }
   currentViews = result.views;
+  currentDocumentation = result.documentation;
   const select = $('view-select');
   const previous = currentViewKey;
   select.innerHTML = currentViews.map(v =>
@@ -87,6 +207,7 @@ function zoomFit() {
 
 function scheduleParse() {
   setDirty(true);
+  updateHighlight();
   clearTimeout(parseTimer);
   parseTimer = setTimeout(parse, 350);
 }
@@ -103,6 +224,8 @@ async function open() {
   editor.value = file.content;
   $('file-name').textContent = currentFile;
   setDirty(false);
+  rememberRecent(currentFile);
+  window.api.watchFile(currentFile);
   await parse();
   zoomFit();
 }
@@ -112,6 +235,8 @@ async function save(as) {
     currentFile = target;
     $('file-name').textContent = target;
     setDirty(false);
+    rememberRecent(currentFile);
+    window.api.watchFile(currentFile);
     setStatus(`Uloženo: ${escapeHtml(target)}`);
   }
 }
@@ -121,6 +246,7 @@ $('example-select').addEventListener('change', async (e) => {
   if (!e.target.value) return;
   const example = await window.api.loadExample(e.target.value);
   currentFile = null;
+  window.api.watchFile(null);
   editor.value = example.content;
   $('file-name').textContent = `${e.target.value}.dsl (příklad)`;
   e.target.value = '';
@@ -211,6 +337,8 @@ async function openFolderFile(filePath, viewKey) {
   try {
     const file = await window.api.readFolderFile(filePath);
     currentFile = file.filePath;
+    rememberRecent(currentFile);
+    window.api.watchFile(currentFile);
     editor.value = file.content;
     $('file-name').textContent = file.filePath;
     setDirty(false);
@@ -268,6 +396,43 @@ $('folder-search').addEventListener('input', renderFileTree);
     applyZoom();
   }, { passive: false });
 })();
+
+$('btn-docs').addEventListener('click', openDocs);
+$('btn-close-docs').addEventListener('click', () => { $('docs-overlay').hidden = true; });
+$('docs-overlay').addEventListener('click', (e) => {
+  if (e.target === $('docs-overlay')) $('docs-overlay').hidden = true;
+});
+$('recent-select').addEventListener('change', async (e) => {
+  const filePath = e.target.value;
+  e.target.value = '';
+  if (!filePath) return;
+  try {
+    const file = await window.api.readFilePath(filePath);
+    currentFile = file.filePath;
+    editor.value = file.content;
+    $('file-name').textContent = currentFile;
+    setDirty(false);
+    rememberRecent(currentFile);
+    window.api.watchFile(currentFile);
+    await parse();
+    zoomFit();
+  } catch (err) {
+    setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
+  }
+});
+renderRecent();
+
+// auto-reload when the file changes on disk (phase 5)
+window.api.onFileChanged(async ({ filePath, content }) => {
+  if (filePath !== currentFile || content === editor.value) return;
+  if (isDirty) {
+    setStatus('Soubor se změnil na disku, ale máš neuložené úpravy — auto-reload přeskočen.');
+    return;
+  }
+  editor.value = content;
+  await parse();
+  setStatus(`Auto-reload: ${escapeHtml(filePath)}`);
+});
 
 // ------------------------------------------------------------- settings
 const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');

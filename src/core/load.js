@@ -9,6 +9,7 @@ const path = require('node:path');
 const { parseDsl } = require('./parser');
 const { createIncludeResolver } = require('./include');
 const { fromStructurizrJson, isStructurizrJson } = require('./json');
+const { importDocumentation, importDecisions } = require('./docs');
 
 function parseWorkspaceSource(source, filePath) {
   const baseDir = filePath ? path.dirname(path.resolve(filePath)) : process.cwd();
@@ -19,6 +20,10 @@ function parseWorkspaceSource(source, filePath) {
   }
   return parseDsl(source, {
     includeResolver: createIncludeResolver(baseDir),
+    docsResolver: (kind, src, type, includeBaseDir) => {
+      const target = path.resolve(includeBaseDir || baseDir, src);
+      return kind === 'docs' ? importDocumentation(target) : importDecisions(target, type);
+    },
     extendsResolver: (src, includeBaseDir) => {
       if (/^https?:\/\//i.test(src)) {
         throw new Error('extends z URL není podporováno, použij lokální soubor');

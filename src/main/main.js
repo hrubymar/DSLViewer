@@ -27,6 +27,7 @@ function summarize(workspace) {
       relationships: workspace.model.relationships.length,
       views: workspace.views.length,
     },
+    documentation: workspace.documentation || null,
     views: workspace.views.map(view => ({
       key: view.key,
       type: view.type,
@@ -135,6 +136,31 @@ ipcMain.handle('read-folder-file', (_event, filePath) => {
     throw new Error('Soubor není uvnitř otevřené složky.');
   }
   return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+});
+
+ipcMain.handle('read-file-path', (_event, filePath) => {
+  return { filePath, content: fs.readFileSync(filePath, 'utf8') };
+});
+
+let fileWatcher = null;
+let watchTimer = null;
+ipcMain.handle('watch-file', (_event, filePath) => {
+  if (fileWatcher) { fileWatcher.close(); fileWatcher = null; }
+  if (!filePath) return false;
+  try {
+    fileWatcher = fs.watch(filePath, () => {
+      clearTimeout(watchTimer);
+      watchTimer = setTimeout(() => {
+        try {
+          const content = fs.readFileSync(filePath, 'utf8');
+          if (mainWindow) mainWindow.webContents.send('file-changed', { filePath, content });
+        } catch { /* file temporarily missing during save */ }
+      }, 250);
+    });
+    return true;
+  } catch {
+    return false;
+  }
 });
 
 ipcMain.handle('save-file', async (_event, filePath, content) => {

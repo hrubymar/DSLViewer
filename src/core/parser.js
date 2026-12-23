@@ -223,6 +223,27 @@ class Parser {
         /strategy/i.test(String(v)) ? 'true' : String(v).toLowerCase();
       return;
     }
+    if (d.value === '!docs' || d.value === '!decisions' || d.value === '!adrs') {
+      const kind = d.value === '!docs' ? 'docs' : 'decisions';
+      const arg = this.peek().line === d.line ? this.next() : null;
+      const type = this.peek().line === d.line ? this.next().value : undefined;
+      if (!arg) { this.warn(d.line, `${d.value} očekává cestu`); return; }
+      if (typeof this.options.docsResolver !== 'function') {
+        this.warn(d.line, `${d.value} ${arg.value} nelze načíst (chybí resolver)`);
+        return;
+      }
+      try {
+        const imported = this.options.docsResolver(kind, arg.value, type, d.baseDir);
+        const parent = this.parentStack[this.parentStack.length - 1] || null;
+        const target = parent || this.workspace;
+        target.documentation = target.documentation || { sections: [], decisions: [], images: [] };
+        if (kind === 'docs') target.documentation.sections.push(...imported.sections);
+        else target.documentation.decisions = (target.documentation.decisions || []).concat(imported);
+      } catch (e) {
+        this.warn(d.line, `${d.value} ${arg.value}: ${e.message}`);
+      }
+      return;
+    }
     if (d.value === '!elements') { this.parseBulkElements(d); return; }
     if (d.value === '!element') {
       const ref = this.next().value;

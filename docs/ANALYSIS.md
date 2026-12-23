@@ -545,5 +545,18 @@ Nejdřív tedy golden testy nad fixture, teprve potom UI.
     neportované `!script`/`!docs`/`!decisions`/`!plugin` a extends z URL.
   - Fáze 3 (Exporty): WebSequenceDiagrams (dynamic pohledy), Ilograph YAML,
     téma JSON, legenda v PlantUML exportu; nové formáty i v UI a CLI.
-- Další kroky podle roadmapy: fáze 4 (import + inspection), 5 (editor
-  Monaco/CodeMirror, auto-reload), 6 (ruční layout diagramů).
+- **0.6.0 — fáze 4–5, první paritní přírůstek**:
+  - Fáze 4 (Import + inspection): `!docs <adresář>` a
+    `!decisions <adresář>` / `!adrs` importují Markdown dokumentaci a ADR
+    (pořadí a názvy ze souborů, status a datum rozhodnutí), včetně
+    dokumentace u prvku; prohlížeč dokumentace v UI. Inspekce rozšířena
+    o pravidla z `structurizr-inspection` (prázdný model/pohledy/pohled,
+    prvek mimo pohledy, prázdný deployment node, generované klíče,
+    technologie vztahů a deployment prvků, více systémů s detailními
+    pohledy, metadata stylů, workspace scope).
+  - Fáze 5 (Electron MVP): editor se zvýrazněním syntaxe DSL (klíčová
+    slova, řetězce, direktivy, šipky, komentáře; světlé i tmavé téma),
+    auto-reload otevřeného souboru při změně na disku (s ochranou
+    neuložených úprav), nedávné soubory.
+- Další kroky podle roadmapy: fáze 6 (ruční layout diagramů), 7 (CLI +
+  API klient + MCP), 8 (PNG/SVG/statický export, témata).
