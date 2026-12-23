@@ -348,3 +348,22 @@ body[data-theme="light"] #zoom-level { color: #5a6b80; }
 .sidebar-actions button:hover { background: rgba(94,169,230,.18); border-color: rgba(94,169,230,.55); }
 .sidebar-actions select { grid-column: 1 / -1; width: 100%; }
 .sidebar-actions .ribbon-icon { font-size: 14px; }
+.tree-sections { margin: 2px 0 6px 18px; }
+.tree-section-head {
+  display: block; width: 100%; text-align: left; background: transparent;
+  border: 0; color: inherit; font-weight: 600; padding: 3px 6px; cursor: pointer;
+  border-radius: 4px;
+}
+.tree-section-head:hover { background: rgba(94,169,230,.15); }
+.tree-section-body { margin-left: 14px; max-height: 260px; overflow: auto; }
+.tree-item {
+  display: block; width: 100%; text-align: left; background: transparent;
+  border: 0; border-left: 3px solid transparent; color: inherit;
+  padding: 2px 6px; cursor: pointer; border-radius: 4px; font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tree-item:hover { background: rgba(94,169,230,.15); }
+.tree-item.hl-related { background: rgba(94,169,230,.28); border-left-color: #5ea9e6; }
+.tree-item.hl-sel { background: rgba(230,184,94,.35); border-left-color: #e6b85e; }
+.tree-item.hl-start { background: rgba(46,160,67,.35); border-left-color: #2ea043; }
+.tree-item.hl-end { background: rgba(218,54,51,.35); border-left-color: #da3633; }

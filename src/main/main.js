@@ -35,14 +35,29 @@ function summarize(workspace, manualLayouts, onlyViewKey) {
     documentation: workspace.documentation || null,
     // Render only the requested view (or the first): rendering every
     // view of a large workspace on each parse froze the UI.
-    views: workspace.views.map((view, index) => ({
+    model: {
+      elements: workspace.model.elements.map(e => ({ id: e.id, name: e.name, type: e.type, parentId: e.parentId })),
+      relationships: workspace.model.relationships.map(r => ({
+        id: r.id, sourceId: r.sourceId, destinationId: r.destinationId, description: r.description,
+      })),
+    },
+    views: workspace.views.map((view, index) => {
+      let memberElements = [], memberRelationships = [];
+      try {
+        const resolved = resolveView(workspace, view);
+        memberElements = resolved.elements.map(e => e.id);
+        memberRelationships = resolved.relationships.map(r => r.id);
+      } catch {}
+      return {
       key: view.key,
       type: view.type,
       title: view.title,
       svg: (onlyViewKey ? view.key === onlyViewKey : index === 0)
         ? renderSvg(workspace, view, resolveView(workspace, view), manualLayouts && manualLayouts[view.key])
         : null,
-    })),
+      memberElements, memberRelationships,
+      };
+    }),
   };
 }
 

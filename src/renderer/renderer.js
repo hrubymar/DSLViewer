@@ -3,6 +3,9 @@ const $ = (id) => document.getElementById(id);
 const editor = $('editor');
 let currentFile = null;
 let currentViews = [];
+let currentModel = { elements: [], relationships: [] };
+let panelSelection = null; // {kind:'element'|'relationship'|'view', id}
+const collapsedSections = loadJsonSetSafe('collapsedSections');
 let currentViewKey = null;
 let zoom = 1;
 let parseTimer = null;
@@ -319,6 +322,8 @@ async function parse() {
   }
   setLineDiagnostics(result.warnings, null);
   currentViews = result.views;
+  currentModel = result.model || { elements: [], relationships: [] };
+  renderFileTree();
   currentDocumentation = result.documentation;
   const select = $('view-select');
   const previous = currentViewKey;
@@ -472,6 +477,7 @@ $('export-select').addEventListener('change', (e) => {
 // ------------------------------------------------------------- folder
 let folderData = null;
 
+function loadJsonSetSafe(key) { try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')); } catch { return new Set(); } }
 function loadJsonSet(key) {
   try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')); }
   catch { return new Set(); }
@@ -490,6 +496,67 @@ function setSidebarVisible(visible) {
 function toggleSidebar() {
   if ($('sidebar').hidden && !folderData) { openFolder(); return; }
   setSidebarVisible($('sidebar').hidden);
+}
+
+
+function panelHighlights() {
+  const hl = { elements: new Map(), relationships: new Set(), views: new Set() };
+  if (!panelSelection) return hl;
+  const { kind, id } = panelSelection;
+  if (kind === 'element') {
+    hl.elements.set(id, 'sel');
+    for (const r of currentModel.relationships) {
+      if (r.sourceId === id || r.destinationId === id) hl.relationships.add(r.id);
+    }
+    for (const v of currentViews) {
+      if ((v.memberElements || []).includes(id)) hl.views.add(v.key);
+    }
+  } else if (kind === 'relationship') {
+    const rel = currentModel.relationships.find(r => r.id === id);
+    if (rel) {
+      hl.elements.set(rel.sourceId, 'start');
+      hl.elements.set(rel.destinationId, 'end');
+      hl.relationships.add(id);
+      for (const v of currentViews) {
+        if ((v.memberRelationships || []).includes(id)) hl.views.add(v.key);
+      }
+    }
+  } else if (kind === 'view') {
+    const view = currentViews.find(v => v.key === id);
+    if (view) {
+      for (const eid of view.memberElements || []) hl.elements.set(eid, 'related');
+      for (const rid of view.memberRelationships || []) hl.relationships.add(rid);
+      hl.views.add(id);
+    }
+  }
+  return hl;
+}
+
+function renderModelSections(file, matchingViews) {
+  const hl = panelHighlights();
+  const nameOf = (id) => (currentModel.elements.find(e => e.id === id) || {}).name || id;
+  const section = (key, label, count, body) => {
+    const collapsed = collapsedSections.has(key);
+    return `<div class="tree-section">
+      <button class="tree-section-head" data-section="${key}">${collapsed ? '▸' : '▾'} ${label} <span class="ws-name">(${count})</span></button>
+      ${collapsed ? '' : `<div class="tree-section-body">${body}</div>`}
+    </div>`;
+  };
+  const objects = currentModel.elements.map(e =>
+    `<button class="tree-item${hl.elements.has(e.id) ? ' hl-' + hl.elements.get(e.id) : ''}"
+       data-element="${escapeHtml(e.id)}" title="${escapeHtml(e.type)}">${escapeHtml(e.name)}</button>`).join('');
+  const rels = currentModel.relationships.map(r =>
+    `<button class="tree-item${hl.relationships.has(r.id) ? ' hl-related' : ''}"
+       data-relationship="${escapeHtml(r.id)}">${escapeHtml(nameOf(r.sourceId))} → ${escapeHtml(nameOf(r.destinationId))}${r.description ? ` <span class="ws-name">${escapeHtml(r.description)}</span>` : ''}</button>`).join('');
+  const views = matchingViews.map(v =>
+    `<button class="tree-item tree-view${currentViewKey === v.key ? ' active' : ''}${hl.views.has(v.key) ? ' hl-related' : ''}"
+       data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
+       data-panel-view="${escapeHtml(v.key)}" title="${escapeHtml(v.type)}">${escapeHtml(v.title)}</button>`).join('');
+  return '<div class="tree-sections">'
+    + section('objects', 'Objekty', currentModel.elements.length, objects)
+    + section('relationships', 'Vazby', currentModel.relationships.length, rels)
+    + section('views', 'Pohledy', matchingViews.length, views)
+    + '</div>';
 }
 
 function renderFileTree() {
@@ -528,7 +595,9 @@ function renderFileTree() {
         ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
       </button>
     </div>`);
-    if (matchingViews.length && !fileCollapsed) {
+    if (isActive && !fileCollapsed) {
+      parts.push(renderModelSections(file, matchingViews));
+    } else if (matchingViews.length && !fileCollapsed) {
       parts.push('<div class="tree-views">' + matchingViews.map(v =>
         `<button class="tree-view${isActive && currentViewKey === v.key ? ' active' : ''}"
            data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
@@ -538,7 +607,32 @@ function renderFileTree() {
   tree.innerHTML = parts.length ? parts.join('')
     : '<div class="tree-dir">Žádné .dsl soubory</div>';
   tree.querySelectorAll('[data-file]').forEach(btn => {
-    btn.addEventListener('click', () => openFolderFile(btn.dataset.file, btn.dataset.view || null));
+    btn.addEventListener('click', () => {
+      if (btn.dataset.panelView) {
+        panelSelection = { kind: 'view', id: btn.dataset.panelView };
+      }
+      openFolderFile(btn.dataset.file, btn.dataset.view || null);
+    });
+  });
+  tree.querySelectorAll('[data-section]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.section;
+      collapsedSections.has(key) ? collapsedSections.delete(key) : collapsedSections.add(key);
+      try { localStorage.setItem('collapsedSections', JSON.stringify([...collapsedSections])); } catch {}
+      renderFileTree();
+    });
+  });
+  tree.querySelectorAll('[data-element]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      panelSelection = { kind: 'element', id: btn.dataset.element };
+      renderFileTree();
+    });
+  });
+  tree.querySelectorAll('[data-relationship]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      panelSelection = { kind: 'relationship', id: btn.dataset.relationship };
+      renderFileTree();
+    });
   });
   tree.querySelectorAll('[data-dir]').forEach(btn => {
     btn.addEventListener('click', () => {
