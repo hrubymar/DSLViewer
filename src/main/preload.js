@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   parse: (source, filePath, manualLayouts, onlyViewKey) => ipcRenderer.invoke('parse', source, filePath, manualLayouts, onlyViewKey),
@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('export', format, source, filePath, viewKey),
   saveBinary: (defaultName, base64) => ipcRenderer.invoke('save-binary', defaultName, base64),
   loadExample: (name) => ipcRenderer.invoke('load-example', name),
+  getPathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
+  openDropped: (filePath) => ipcRenderer.invoke('open-dropped', filePath),
   onMenu: (callback) => ipcRenderer.on('menu', (_event, action) => callback(action)),
   appVersion: () => ipcRenderer.invoke('app-version'),
   checkUpdate: () => ipcRenderer.invoke('check-update'),

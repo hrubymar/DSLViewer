@@ -122,6 +122,10 @@ function createWindow() {
         { label: 'Přizpůsobit oknu', accelerator: 'CmdOrCtrl+0', click: send('zoom-fit') },
         { label: 'Boční panel souborů', accelerator: 'CmdOrCtrl+B', click: send('toggle-sidebar') },
         { type: 'separator' },
+        { label: 'Jen editor', accelerator: 'CmdOrCtrl+1', click: send('layout:editor') },
+        { label: 'Editor i diagram', accelerator: 'CmdOrCtrl+2', click: send('layout:split') },
+        { label: 'Jen diagram', accelerator: 'CmdOrCtrl+3', click: send('layout:diagram') },
+        { type: 'separator' },
         { role: 'toggleDevTools', label: 'Vývojářské nástroje' },
       ],
     },
@@ -240,6 +244,18 @@ ipcMain.handle('save-binary', async (_event, defaultName, base64) => {
   if (canceled || !chosen) return null;
   fs.writeFileSync(chosen, Buffer.from(base64, 'base64'));
   return chosen;
+});
+
+ipcMain.handle('open-dropped', (_event, filePath) => {
+  const stat = fs.statSync(filePath);
+  if (stat.isDirectory()) {
+    openedFolderRoot = filePath;
+    return { kind: 'folder', data: scanFolder(filePath) };
+  }
+  if (!WORKSPACE_EXT.test(filePath)) {
+    throw new Error('Přetáhnout lze jen .dsl/.json soubor nebo složku.');
+  }
+  return { kind: 'file', filePath, content: fs.readFileSync(filePath, 'utf8') };
 });
 
 ipcMain.handle('load-example', (_event, name) => {

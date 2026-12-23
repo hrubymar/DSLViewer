@@ -7,22 +7,46 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header id="ribbon">
+<header id="toolbar">
   <div class="brand">DSL<span>Viewer</span> <span id="version-badge" class="version-badge"></span></div>
-  <div class="ribbon-group">
-    <button id="btn-save" title="Uložit (Ctrl+S)"><span class="ribbon-icon">💾</span>Uložit</button>
-    <span class="ribbon-label">Soubor</span>
+  <button id="btn-open" class="tool-btn" title="Otevřít soubor (Ctrl+O)">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 2h6.5a1 1 0 0 1 1 1v1H3.2L1.5 12.5z"/><path d="M3.2 6.5h11.3l-1.6 6a1 1 0 0 1-1 .8H3.4a1 1 0 0 1-1-1.3z"/></svg>
+    Otevřít</button>
+  <button id="btn-open-folder" class="tool-btn" title="Otevřít složku (Ctrl+Shift+O)">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 2h6.5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>
+    Složka</button>
+  <button id="btn-save" class="tool-btn" title="Uložit (Ctrl+S)">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1.5h8l3 3v10h-11z"/><path d="M4.5 1.5v4h6v-4M4.5 14.5v-5h7v5"/></svg>
+    Uložit</button>
+  <div class="dropdown">
+    <button id="btn-export" class="tool-btn" title="Exportovat diagram / workspace" aria-haspopup="menu">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5v-9M5 4.5 8 1.5l3 3M2.5 9v5.5h11V9"/></svg>
+      Export <span class="caret">▾</span></button>
+    <div id="export-menu" class="menu" role="menu" hidden></div>
   </div>
-  <div class="ribbon-group">
-    <select id="view-select" title="Pohled"></select>
-    <button id="btn-docs" title="Dokumentace a ADR"><span class="ribbon-icon">📖</span>Dokumentace</button>
-    <span class="ribbon-label">Pohled</span>
+  <div class="dropdown">
+    <button id="btn-recent" class="tool-btn" title="Nedávné soubory" aria-haspopup="menu">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+      Nedávné <span class="caret">▾</span></button>
+    <div id="recent-menu" class="menu" role="menu" hidden></div>
+  </div>
+  <div class="dropdown">
+    <button id="btn-example" class="tool-btn" title="Ukázkové workspace" aria-haspopup="menu">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h8.5a1 1 0 0 1 1 1v12H4a1 1 0 0 1-1-1z"/><path d="M3 12.5a1 1 0 0 1 1-1h8.5"/></svg>
+      Příklad <span class="caret">▾</span></button>
+    <div id="example-menu" class="menu" role="menu" hidden>
+      <button data-example="getting-started">Getting Started</button>
+      <button data-example="big-bank">Big Bank plc</button>
+    </div>
   </div>
   <div class="spacer"></div>
-  <div class="ribbon-group">
-    <button id="btn-update" title="Zkontrolovat aktualizace"><span class="ribbon-icon">⟳</span>Aktualizace</button>
-    <button id="btn-settings" title="Nastavení"><span class="ribbon-icon">⚙</span>Nastavení</button>
-    <span class="ribbon-label">Aplikace</span>
+  <div class="layout-switch" role="group" aria-label="Režim rozložení">
+    <button id="layout-editor" title="Jen editor (Ctrl+1)">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M4 5.5h8M4 8h8M4 10.5h5"/></svg></button>
+    <button id="layout-split" title="Editor i diagram (Ctrl+2)">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M8 2.5v11"/></svg></button>
+    <button id="layout-diagram" title="Jen diagram (Ctrl+3)">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><rect x="3.5" y="4.5" width="4" height="3"/><rect x="9" y="9" width="4" height="3"/><path d="M7.5 6 11 9"/></svg></button>
   </div>
 </header>
 <div id="update-banner" hidden>
@@ -30,81 +54,120 @@
   <button id="btn-install-update">Stáhnout a nainstalovat</button>
   <button id="btn-dismiss-update">Později</button>
 </div>
-<main>
+<main id="main">
   <nav id="activity-bar">
-    <button id="activity-explorer" title="Průzkumník souborů (Ctrl+B)">🗂</button>
-    <button id="activity-docs" title="Dokumentace a ADR">📖</button>
+    <button id="activity-explorer" title="Průzkumník souborů (Ctrl+B)">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/></svg></button>
+    <button id="activity-docs" title="Dokumentace a ADR">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5C6.5 2 4 1.8 2 2.5v10c2-.7 4.5-.5 6 1 1.5-1.5 4-1.7 6-1v-10c-2-.7-4.5-.5-6 1z"/><path d="M8 3.5v10"/></svg></button>
     <div class="spacer"></div>
-    <button id="activity-settings" title="Nastavení">⚙</button>
+    <button id="activity-settings" title="Nastavení (Ctrl+,)">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2.4M8 12.1v2.4M1.5 8h2.4M12.1 8h2.4M3.4 3.4l1.7 1.7M10.9 10.9l1.7 1.7M12.6 3.4l-1.7 1.7M5.1 10.9l-1.7 1.7"/></svg></button>
   </nav>
   <aside id="sidebar" hidden>
     <div class="pane-title sidebar-title">
       <span id="folder-name">Složka</span>
-      <button id="btn-rescan" title="Znovu načíst složku">⟳</button>
-      <button id="btn-expand-all" title="Rozbalit vše">⊞</button>
-      <button id="btn-collapse-all" title="Sbalit vše">⊟</button>
-      <button id="btn-close-folder" title="Skrýt panel">✕</button>
+      <button id="btn-rescan" class="icon-btn" title="Znovu načíst složku">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.7 1.8v3h-3"/></svg></button>
+      <button id="btn-expand-all" class="icon-btn" title="Rozbalit vše">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg></button>
+      <button id="btn-collapse-all" class="icon-btn" title="Sbalit vše">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12"/></svg></button>
+      <button id="btn-close-folder" class="icon-btn" title="Skrýt panel (Ctrl+B)">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
-    <div class="sidebar-actions">
-      <button id="btn-open" title="Otevřít soubor (Ctrl+O)"><span class="ribbon-icon">📂</span>Otevřít</button>
-      <button id="btn-open-folder" title="Otevřít složku (Ctrl+Shift+O)"><span class="ribbon-icon">🗂</span>Složka</button>
-      <select id="recent-select" title="Nedávné soubory"><option value="">Nedávné…</option></select>
-      <select id="example-select" title="Příklady">
-      <option value="">Příklad…</option>
-      <option value="getting-started">Getting Started</option>
-      <option value="big-bank">Big Bank plc</option>
-    </select>
-      <select id="export-select" title="Export">
-      <option value="">Export…</option>
-      <option value="svg">SVG</option>
-      <option value="png">PNG</option>
-      <option value="mermaid">Mermaid</option>
-      <option value="plantuml">PlantUML (C4)</option>
-      <option value="dot">Graphviz DOT</option>
-      <option value="json">Structurizr JSON</option>
-      <option value="websequencediagrams">WebSequenceDiagrams</option>
-      <option value="ilograph">Ilograph (YAML)</option>
-      <option value="theme">Téma (JSON)</option>
-      <option value="dsl">DSL</option>
-    </select>
-    </div>
-    <input id="folder-search" type="search" placeholder="Hledat soubor nebo pohled…">
+    <input id="folder-search" type="search" placeholder="Hledat soubor, pohled, objekt…">
     <div id="file-tree"></div>
     <div id="sidebar-resizer" title="Změnit šířku panelu"></div>
   </aside>
-  <section class="editor-pane">
+  <section class="editor-pane" id="editor-pane">
     <div class="pane-title"><span id="file-name">workspace.dsl</span><span id="dirty"></span></div>
+    <div id="find-bar" hidden></div>
     <div class="editor-wrap">
       <div id="gutter"></div>
       <div id="line-bubble" hidden></div>
       <div class="editor-stack">
         <pre id="highlight" aria-hidden="true"><code id="highlight-code"></code></pre>
         <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+        <div id="autocomplete" hidden></div>
       </div>
     </div>
-    <div id="problems"></div>
+    <div id="problems" hidden>
+      <div class="problems-head">
+        <button id="problems-toggle" title="Sbalit/rozbalit problémy">▾ Problémy <span id="problems-count"></span></button>
+        <div class="problems-filters" role="group" aria-label="Filtr problémů">
+          <button data-problems-filter="all" class="active">Vše</button>
+          <button data-problems-filter="error">Chyby</button>
+          <button data-problems-filter="warning">Varování</button>
+        </div>
+      </div>
+      <div id="problems-list"></div>
+    </div>
   </section>
   <div class="divider" id="divider"></div>
-  <section class="diagram-pane">
-    <div class="pane-title" id="diagram-title">Diagram</div>
+  <section class="diagram-pane" id="diagram-pane">
+    <div class="pane-title diagram-head">
+      <button id="btn-view-back" class="icon-btn" title="Předchozí pohled (Alt+←)" disabled>
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 2.5 4.5 8l5.5 5.5"/></svg></button>
+      <button id="btn-view-forward" class="icon-btn" title="Další pohled (Alt+→)" disabled>
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5 11.5 8 6 13.5"/></svg></button>
+      <span id="diagram-title">Diagram</span>
+    </div>
     <div id="diagram-viewport">
       <div id="diagram"></div>
     </div>
+    <div id="minimap" hidden><div id="minimap-content"></div><div id="minimap-viewport"></div></div>
     <div id="zoom-controls">
-        <button id="btn-zoom-out" title="Oddálit">−</button>
+        <button id="btn-zoom-out" title="Oddálit (Ctrl+−)">−</button>
         <span id="zoom-level">100 %</span>
-        <button id="btn-zoom-in" title="Přiblížit">+</button>
-        <button id="btn-zoom-fit" title="Přizpůsobit oknu">Fit</button>
+        <button id="btn-zoom-in" title="Přiblížit (Ctrl++)">+</button>
+        <button id="btn-zoom-fit" title="Přizpůsobit oknu (Ctrl+0)">Fit</button>
+        <button id="btn-minimap" title="Zobrazit/skrýt minimapu">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><rect x="8" y="7" width="5" height="4.5"/></svg></button>
         <button id="btn-reset-layout" title="Zrušit ruční rozmístění tohoto pohledu">Reset layoutu</button>
     </div>
   </section>
+  <section id="welcome" hidden>
+    <div class="welcome-card">
+      <h1>DSL<span>Viewer</span></h1>
+      <p>Prohlížeč a editor Structurizr DSL (C4 model). Otevři soubor, celou složku,
+         nebo začni ukázkou. Soubor i složku můžeš také přetáhnout do okna.</p>
+      <div class="welcome-actions">
+        <button id="welcome-open">Otevřít soubor…</button>
+        <button id="welcome-open-folder">Otevřít složku…</button>
+      </div>
+      <h2>Nedávné</h2>
+      <div id="welcome-recent"></div>
+      <h2>Příklady</h2>
+      <div class="welcome-examples">
+        <button data-example="getting-started">Getting Started</button>
+        <button data-example="big-bank">Big Bank plc</button>
+      </div>
+    </div>
+  </section>
 </main>
-<footer id="status">Připraveno</footer>
+<footer id="statusbar">
+  <span id="status">Připraveno</span>
+  <span class="spacer"></span>
+  <button id="status-problems" class="status-item" title="Zobrazit problémy" hidden></button>
+  <span id="status-cursor" class="status-item">Řádek 1, sloupec 1</span>
+  <span id="status-stats" class="status-item"></span>
+  <button id="status-version" class="status-item" title="Verze a aktualizace"></button>
+</footer>
+<div id="drop-overlay" hidden><div>Pusť soubor .dsl/.json nebo složku</div></div>
+<div id="context-menu" class="menu" role="menu" hidden></div>
+<div id="palette-overlay" hidden>
+  <div id="palette" role="dialog" aria-label="Paleta příkazů">
+    <input id="palette-input" type="text" placeholder="Zadej příkaz…">
+    <div id="palette-list"></div>
+  </div>
+</div>
 <div id="docs-overlay" hidden>
   <div id="docs-dialog" role="dialog" aria-label="Dokumentace">
     <div class="settings-head">
       <strong>Dokumentace a rozhodnutí</strong>
-      <button id="btn-close-docs" title="Zavřít">✕</button>
+      <button id="btn-close-docs" class="icon-btn" title="Zavřít">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
     <div id="docs-content"></div>
   </div>
@@ -113,7 +176,8 @@
   <div id="settings-dialog" role="dialog" aria-label="Nastavení">
     <div class="settings-head">
       <strong>Nastavení</strong>
-      <button id="btn-close-settings" title="Zavřít">✕</button>
+      <button id="btn-close-settings" class="icon-btn" title="Zavřít">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
     <div class="settings-tabs">
       <button class="settings-tab active" data-tab="general">Obecné</button>
@@ -125,6 +189,11 @@
       <label class="radio-row"><input type="radio" name="theme" value="light"> Světlý</label>
       <label class="radio-row"><input type="radio" name="theme" value="dark"> Tmavý</label>
       <p class="settings-note">Diagram zůstává na bílém pozadí jako v exportu, mění se vzhled aplikace.</p>
+      <h3>Editor</h3>
+      <label class="radio-row">Velikost písma
+        <input id="settings-font-size" type="range" min="12" max="18" step="1">
+        <span id="settings-font-size-value"></span>
+      </label>
     </section>
     <section class="settings-page" id="settings-version" hidden>
       <h3>Verze aplikace</h3>

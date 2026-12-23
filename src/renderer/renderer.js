@@ -11,6 +11,11 @@ let zoom = 1;
 let parseTimer = null;
 let currentDocumentation = null;
 let isDirty = false;
+let problemsItems = [];
+let problemsFilter = 'all';
+let appVersion = '';
+let updateVersion = null;
+let lastStats = null;
 
 function setStatus(html) { $('status').innerHTML = html; }
 function setDirty(dirty) {
@@ -79,11 +84,38 @@ function rememberRecent(filePath) {
   localStorage.setItem('recentFiles', JSON.stringify(recent));
   renderRecent();
 }
+function recentFiles() {
+  try { return JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch { return []; }
+}
 function renderRecent() {
-  let recent = [];
-  try { recent = JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch {}
-  $('recent-select').innerHTML = '<option value="">Nedávné…</option>' + recent.map(f =>
-    `<option value="${escapeHtml(f)}">${escapeHtml(f.split(/[\\/]/).pop())}</option>`).join('');
+  const recent = recentFiles();
+  $('recent-menu').innerHTML = recent.length
+    ? recent.map(f => `<button data-recent="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(f.split(/[\\/]/).pop())}</button>`).join('')
+    : '<div class="menu-empty">Žádné nedávné soubory</div>';
+  $('recent-menu').querySelectorAll('[data-recent]').forEach(btn =>
+    btn.addEventListener('click', () => { closeMenus(); openRecentFile(btn.dataset.recent); }));
+  $('welcome-recent').innerHTML = recent.length
+    ? recent.map(f => `<button data-recent="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('')
+    : '<div class="welcome-empty">Zatím žádné nedávné soubory.</div>';
+  $('welcome-recent').querySelectorAll('[data-recent]').forEach(btn =>
+    btn.addEventListener('click', () => openRecentFile(btn.dataset.recent)));
+}
+async function openRecentFile(filePath) {
+  if (!confirmDiscard()) return;
+  try {
+    const file = await window.api.readFilePath(filePath);
+    currentFile = file.filePath;
+    hideWelcome();
+    setEditorSource(file.content);
+    $('file-name').textContent = currentFile;
+    setDirty(false);
+    rememberRecent(currentFile);
+    window.api.watchFile(currentFile);
+    await parse();
+    zoomFit();
+  } catch (err) {
+    setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
+  }
 }
 
 // ------------------------------------------- documentation / ADR view
@@ -193,6 +225,10 @@ function setEditorSource(content) {
   fullSource = content;
   foldedStarts = new Set();
   renderEditorDisplay();
+  editor.setSelectionRange(0, 0);
+  editor.scrollTop = 0;
+  editor.scrollLeft = 0;
+  syncHighlightScroll();
 }
 function getEditorSource() {
   // reconstruct full source from possibly folded display text
@@ -305,6 +341,50 @@ editor.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); open(); }
 });
 
+function renderProblems() {
+  const errors = problemsItems.filter(i => i.severity === 'error').length;
+  const warnings = problemsItems.filter(i => i.severity === 'warning').length;
+  const panel = $('problems');
+  panel.hidden = !problemsItems.length;
+  $('problems-count').textContent = problemsItems.length ? `(${problemsItems.length})` : '';
+  const statusBtn = $('status-problems');
+  statusBtn.hidden = !(errors + warnings);
+  statusBtn.innerHTML =
+    (errors ? `<span class="err-count">● ${errors}</span> ` : '') +
+    (warnings ? `<span class="warn-count">▲ ${warnings}</span>` : '');
+  const shown = problemsItems.filter(i =>
+    problemsFilter === 'all' || i.severity === problemsFilter);
+  $('problems-list').innerHTML = shown.map(i => {
+    const label = `[${i.severity}] ${i.line ? `Řádek ${i.line}: ` : ''}${i.message}`;
+    return i.line
+      ? `<button class="problem-item ${i.severity}" data-problem-line="${i.line}">${escapeHtml(label)}</button>`
+      : `<div class="problem-item ${i.severity}">${escapeHtml(label)}</div>`;
+  }).join('') || '<div class="problem-item info">Žádné položky pro tento filtr.</div>';
+  $('problems-list').querySelectorAll('[data-problem-line]').forEach(btn =>
+    btn.addEventListener('click', () => goToLine(Number(btn.dataset.problemLine))));
+}
+function goToLine(origLine) {
+  getEditorSource();
+  // unfold any fold hiding the target line
+  for (const [start, end] of computeFoldRanges(fullSource)) {
+    if (origLine > start && origLine <= end) foldedStarts.delete(start);
+  }
+  renderEditorDisplay();
+  const visible = visibleLines();
+  const index = visible.findIndex(v => v.orig === origLine);
+  if (index < 0) return;
+  const lines = editor.value.split('\n');
+  const offset = lines.slice(0, index).reduce((sum, l) => sum + l.length + 1, 0);
+  editor.focus();
+  editor.setSelectionRange(offset, offset + (lines[index] || '').length);
+  editor.scrollTop = Math.max(0, (index - 4) * lineHeightPx());
+  updateCursorStatus();
+}
+function lineHeightPx() {
+  return parseInt(getComputedStyle(document.documentElement)
+    .getPropertyValue('--editor-line-height'), 10) || 20;
+}
+
 let parseSeq = 0;
 async function parse() {
   const seq = ++parseSeq;
@@ -312,12 +392,13 @@ async function parse() {
   updateHighlight();
   const { ok, result, error } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey);
   if (seq !== parseSeq) return; // a newer parse superseded this one
-  const problems = $('problems');
   if (!ok) {
     setLineDiagnostics([], error);
     setStatus(`<span class="err">Chyba parsování: ${escapeHtml(error)}</span>`);
-    problems.style.display = 'block';
-    problems.innerHTML = `<div class="error">${escapeHtml(error)}</div>`;
+    const m = String(error).match(/řádek\s+(\d+)|line\s+(\d+)/i);
+    problemsItems = [{ severity: 'error', message: String(error),
+      line: m ? Number(m[1] || m[2]) : null }];
+    renderProblems();
     return;
   }
   setLineDiagnostics(result.warnings, null);
@@ -325,30 +406,21 @@ async function parse() {
   currentModel = result.model || { elements: [], relationships: [] };
   renderFileTree();
   currentDocumentation = result.documentation;
-  const select = $('view-select');
   const previous = currentViewKey;
-  select.innerHTML = currentViews.map(v =>
-    `<option value="${escapeHtml(v.key)}">${escapeHtml(v.title)} (${escapeHtml(v.type)})</option>`).join('');
   currentViewKey = currentViews.some(v => v.key === previous)
     ? previous : (currentViews[0] && currentViews[0].key);
-  select.value = currentViewKey || '';
   showView();
 
-  const items = [
-    ...result.warnings.map(w => ({ severity: 'warning', message: `Řádek ${w.line}: ${w.message}` })),
-    ...result.violations,
+  problemsItems = [
+    ...result.warnings.map(w => ({ severity: 'warning', line: w.line, message: w.message })),
+    ...result.violations.map(v => ({ ...v, line: v.line || null })),
   ];
-  if (items.length) {
-    problems.style.display = 'block';
-    problems.innerHTML = items.map(v =>
-      `<div class="${v.severity}">[${v.severity}] ${escapeHtml(v.message)}</div>`).join('');
-  } else {
-    problems.style.display = 'none';
-    problems.innerHTML = '';
-  }
-  setStatus(`${escapeHtml(result.name)} — ${result.stats.elements} prvků, ` +
-    `${result.stats.relationships} vztahů, ${result.stats.views} pohledů` +
-    (items.length ? `, ${items.length} nálezů` : ''));
+  renderProblems();
+  lastStats = result.stats;
+  $('status-stats').textContent =
+    `${result.stats.elements} prvků · ${result.stats.relationships} vztahů · ${result.stats.views} pohledů`;
+  setStatus(escapeHtml(result.name) +
+    (problemsItems.length ? ` — ${problemsItems.length} nálezů` : ''));
   localStorage.setItem('draft', getEditorSource());
 }
 
@@ -386,7 +458,6 @@ function scheduleParse() {
   parseTimer = setTimeout(parse, 350);
 }
 editor.addEventListener('input', scheduleParse);
-$('view-select').addEventListener('change', (e) => { currentViewKey = e.target.value; showView(); zoomFit(); renderFileTree(); });
 $('btn-zoom-in').addEventListener('click', () => { zoom = Math.min(zoom * 1.2, 4); applyZoom(); });
 $('btn-zoom-out').addEventListener('click', () => { zoom = Math.max(zoom / 1.2, 0.1); applyZoom(); });
 $('btn-zoom-fit').addEventListener('click', zoomFit);
@@ -401,6 +472,7 @@ async function open() {
   catch (e) { setStatus(`<span class="err">Nelze otevřít soubor: ${escapeHtml(e.message)}</span>`); return; }
   if (!file) return;
   currentFile = file.filePath;
+  hideWelcome();
   setEditorSource(file.content);
   $('file-name').textContent = currentFile;
   setDirty(false);
@@ -424,17 +496,47 @@ async function save(as) {
 }
 $('btn-open').addEventListener('click', open);
 $('btn-save').addEventListener('click', () => save(false));
-$('example-select').addEventListener('change', async (e) => {
-  if (!e.target.value) return;
-  const example = await window.api.loadExample(e.target.value);
+async function loadExample(name) {
+  if (!confirmDiscard()) return;
+  const example = await window.api.loadExample(name);
   currentFile = null;
   window.api.watchFile(null);
+  hideWelcome();
   setEditorSource(example.content);
-  $('file-name').textContent = `${e.target.value}.dsl (příklad)`;
-  e.target.value = '';
+  $('file-name').textContent = `${name}.dsl (příklad)`;
   setDirty(false);
   await parse();
   zoomFit();
+}
+document.querySelectorAll('[data-example]').forEach(btn =>
+  btn.addEventListener('click', () => { closeMenus(); loadExample(btn.dataset.example); }));
+
+// toolbar dropdown menus (Export / Nedávné / Příklad)
+const EXPORT_FORMATS = [
+  ['svg', 'SVG'], ['png', 'PNG'], ['mermaid', 'Mermaid'],
+  ['plantuml', 'PlantUML (C4)'], ['dot', 'Graphviz DOT'],
+  ['json', 'Structurizr JSON'], ['websequencediagrams', 'WebSequenceDiagrams'],
+  ['ilograph', 'Ilograph (YAML)'], ['theme', 'Téma (JSON)'], ['dsl', 'DSL'],
+];
+$('export-menu').innerHTML = EXPORT_FORMATS.map(([format, label]) =>
+  `<button data-export="${format}">${label}</button>`).join('');
+$('export-menu').querySelectorAll('[data-export]').forEach(btn =>
+  btn.addEventListener('click', () => { closeMenus(); doExport(btn.dataset.export); }));
+function closeMenus() {
+  document.querySelectorAll('.menu').forEach(m => { m.hidden = true; });
+}
+for (const [btnId, menuId] of [['btn-export', 'export-menu'],
+    ['btn-recent', 'recent-menu'], ['btn-example', 'example-menu']]) {
+  $(btnId).addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $(menuId);
+    const wasHidden = menu.hidden;
+    closeMenus();
+    menu.hidden = !wasHidden;
+  });
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.dropdown')) closeMenus();
 });
 
 async function exportPng() {
@@ -468,11 +570,7 @@ async function doExport(format) {
     setStatus(`<span class="err">Export selhal: ${escapeHtml(e.message)}</span>`);
   }
 }
-$('export-select').addEventListener('change', (e) => {
-  const format = e.target.value;
-  e.target.value = '';
-  doExport(format);
-});
+
 
 // ------------------------------------------------------------- folder
 let folderData = null;
@@ -655,7 +753,6 @@ async function openFolderFile(filePath, viewKey) {
   // and re-parse the whole workspace.
   if (filePath === currentFile && !isDirty) {
     if (viewKey) currentViewKey = viewKey;
-    $('view-select').value = currentViewKey || '';
     await showView();
     zoomFit();
     renderFileTree();
@@ -665,6 +762,7 @@ async function openFolderFile(filePath, viewKey) {
   try {
     const file = await window.api.readFolderFile(filePath);
     currentFile = file.filePath;
+    hideWelcome();
     rememberRecent(currentFile);
     window.api.watchFile(currentFile);
     setEditorSource(file.content);
@@ -681,7 +779,9 @@ async function openFolderFile(filePath, viewKey) {
 
 async function openFolder() {
   const data = await window.api.openFolder();
-  if (!data) return;
+  if (data) applyFolder(data);
+}
+function applyFolder(data) {
   folderData = data;
   setSidebarVisible(true);
   $('folder-name').textContent = data.root;
@@ -700,7 +800,7 @@ $('btn-rescan').addEventListener('click', async () => {
 $('btn-close-folder').addEventListener('click', () => setSidebarVisible(false));
 $('activity-explorer').addEventListener('click', toggleSidebar);
 $('activity-docs').addEventListener('click', openDocs);
-$('activity-settings').addEventListener('click', () => $('btn-settings').click());
+$('activity-settings').addEventListener('click', () => openSettings('general'));
 // VS Code-style sidebar resize
 (() => {
   const saved = Number(localStorage.getItem('sidebarWidth'));
@@ -873,28 +973,9 @@ function applySelection() {
   }, { passive: false });
 })();
 
-$('btn-docs').addEventListener('click', openDocs);
 $('btn-close-docs').addEventListener('click', () => { $('docs-overlay').hidden = true; });
 $('docs-overlay').addEventListener('click', (e) => {
   if (e.target === $('docs-overlay')) $('docs-overlay').hidden = true;
-});
-$('recent-select').addEventListener('change', async (e) => {
-  const filePath = e.target.value;
-  e.target.value = '';
-  if (!filePath) return;
-  try {
-    const file = await window.api.readFilePath(filePath);
-    currentFile = file.filePath;
-    setEditorSource(file.content);
-    $('file-name').textContent = currentFile;
-    setDirty(false);
-    rememberRecent(currentFile);
-    window.api.watchFile(currentFile);
-    await parse();
-    zoomFit();
-  } catch (err) {
-    setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
-  }
 });
 renderRecent();
 
@@ -939,7 +1020,6 @@ function switchSettingsTab(tab) {
 }
 document.querySelectorAll('.settings-tab').forEach(btn =>
   btn.addEventListener('click', () => switchSettingsTab(btn.dataset.tab)));
-$('btn-settings').addEventListener('click', () => openSettings('general'));
 $('btn-close-settings').addEventListener('click', () => { $('settings-overlay').hidden = true; });
 $('settings-overlay').addEventListener('click', (e) => {
   if (e.target === $('settings-overlay')) $('settings-overlay').hidden = true;
@@ -989,6 +1069,8 @@ window.api.onUpdateStatus((status) => {
   }
   if (status.status === 'update-available') {
     updateAvailable = true;
+    updateVersion = status.latestVersion;
+    renderStatusVersion();
     showUpdateBanner(
       `Je dostupná nová verze ${status.latestVersion} (máš ${status.currentVersion}).` +
       (status.asset ? '' : ' ' + (status.message || '')),
@@ -1002,10 +1084,10 @@ window.api.onUpdateProgress((percent) => {
   $('update-text').textContent = `Stahuji aktualizaci… ${percent} %`;
   $('settings-update-status').textContent = `Stahuji aktualizaci… ${percent} %`;
 });
-$('btn-update').addEventListener('click', async () => {
+async function checkUpdate() {
   setStatus('Kontroluji aktualizace…');
   await window.api.checkUpdate();
-});
+}
 $('btn-dismiss-update').addEventListener('click', () => { $('update-banner').hidden = true; });
 $('btn-install-update').addEventListener('click', async () => {
   $('btn-install-update').disabled = true;
@@ -1025,15 +1107,14 @@ window.api.onMenu((action) => {
   else if (action === 'open-folder') openFolder();
   else if (action === 'save') save(false);
   else if (action === 'save-as') save(true);
-  else if (action.startsWith('example:')) {
-    $('example-select').value = action.slice(8);
-    $('example-select').dispatchEvent(new Event('change'));
-  } else if (action.startsWith('export:')) doExport(action.slice(7));
+  else if (action.startsWith('example:')) loadExample(action.slice(8));
+  else if (action.startsWith('export:')) doExport(action.slice(7));
+  else if (action.startsWith('layout:')) setLayoutMode(action.slice(7));
   else if (action === 'zoom-in') $('btn-zoom-in').click();
   else if (action === 'zoom-out') $('btn-zoom-out').click();
   else if (action === 'zoom-fit') zoomFit();
   else if (action === 'toggle-sidebar') toggleSidebar();
-  else if (action === 'check-update') $('btn-update').click();
+  else if (action === 'check-update') checkUpdate();
 });
 
 // draggable divider
@@ -1042,9 +1123,126 @@ $('divider').addEventListener('mousedown', (e) => {
   const pane = document.querySelector('.editor-pane');
   const startX = e.clientX, startWidth = pane.offsetWidth;
   const move = (ev) => { pane.style.width = `${Math.max(280, startWidth + ev.clientX - startX)}px`; };
-  const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    localStorage.setItem('editorWidth', String(pane.offsetWidth));
+  };
   document.addEventListener('mousemove', move);
   document.addEventListener('mouseup', up);
+});
+
+// ------------------------------------------------- layout modes
+function setLayoutMode(mode) {
+  if (!['editor', 'split', 'diagram'].includes(mode)) mode = 'split';
+  $('main').dataset.layout = mode;
+  for (const m of ['editor', 'split', 'diagram']) {
+    $(`layout-${m}`).classList.toggle('active', m === mode);
+  }
+  localStorage.setItem('layoutMode', mode);
+  if (mode !== 'editor') requestAnimationFrame(() => { applyZoom(); });
+}
+for (const m of ['editor', 'split', 'diagram']) {
+  $(`layout-${m}`).addEventListener('click', () => setLayoutMode(m));
+}
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && ['1', '2', '3'].includes(e.key)) {
+    e.preventDefault();
+    setLayoutMode(['editor', 'split', 'diagram'][Number(e.key) - 1]);
+  }
+});
+
+// ------------------------------------------------- cursor position
+function updateCursorStatus() {
+  const pos = editor.selectionStart || 0;
+  const before = editor.value.slice(0, pos);
+  const lineIndex = before.split('\n').length - 1;
+  const column = pos - before.lastIndexOf('\n');
+  const visible = visibleLines();
+  const orig = visible[lineIndex] ? visible[lineIndex].orig : lineIndex + 1;
+  $('status-cursor').textContent = `Řádek ${orig}, sloupec ${column}`;
+}
+editor.addEventListener('keyup', updateCursorStatus);
+editor.addEventListener('click', updateCursorStatus);
+editor.addEventListener('select', updateCursorStatus);
+
+// ------------------------------------------------- problems panel wiring
+$('problems-toggle').addEventListener('click', () => {
+  const panel = $('problems');
+  panel.classList.toggle('collapsed');
+  $('problems-toggle').firstChild.textContent =
+    panel.classList.contains('collapsed') ? '▸ Problémy ' : '▾ Problémy ';
+});
+document.querySelectorAll('[data-problems-filter]').forEach(btn =>
+  btn.addEventListener('click', () => {
+    problemsFilter = btn.dataset.problemsFilter;
+    document.querySelectorAll('[data-problems-filter]').forEach(b =>
+      b.classList.toggle('active', b === btn));
+    renderProblems();
+  }));
+$('status-problems').addEventListener('click', () => {
+  $('problems').hidden = false;
+  $('problems').classList.remove('collapsed');
+});
+$('status-version').addEventListener('click', () => openSettings('version'));
+function renderStatusVersion() {
+  const btn = $('status-version');
+  btn.textContent = updateVersion
+    ? `v${appVersion} → ${updateVersion} ⬆` : `v${appVersion}`;
+  btn.classList.toggle('update', !!updateVersion);
+  btn.title = updateVersion
+    ? `Je dostupná verze ${updateVersion} — klikni pro aktualizaci`
+    : 'Verze a aktualizace';
+}
+
+// ------------------------------------------------- welcome screen
+function hideWelcome() { $('welcome').hidden = true; }
+$('welcome-open').addEventListener('click', open);
+$('welcome-open-folder').addEventListener('click', openFolder);
+
+// ------------------------------------------------- drag & drop
+let dragDepth = 0;
+document.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  dragDepth++;
+  $('drop-overlay').hidden = false;
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) $('drop-overlay').hidden = true;
+});
+document.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  $('drop-overlay').hidden = true;
+  const file = e.dataTransfer && e.dataTransfer.files[0];
+  if (!file) return;
+  const filePath = window.api.getPathForFile(file);
+  if (!filePath) {
+    setStatus('<span class="err">Nepodařilo se zjistit cestu přetaženého souboru.</span>');
+    return;
+  }
+  try {
+    const dropped = await window.api.openDropped(filePath);
+    if (!dropped) return;
+    if (dropped.kind === 'folder') {
+      applyFolder(dropped.data);
+    } else {
+      if (!confirmDiscard()) return;
+      currentFile = dropped.filePath;
+      hideWelcome();
+      setEditorSource(dropped.content);
+      $('file-name').textContent = currentFile;
+      setDirty(false);
+      rememberRecent(currentFile);
+      window.api.watchFile(currentFile);
+      await parse();
+      zoomFit();
+    }
+  } catch (err) {
+    setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
+  }
 });
 
 function escapeHtml(s) {
@@ -1054,19 +1252,25 @@ function escapeHtml(s) {
 
 (async () => {
   try {
-    const version = await window.api.appVersion();
-    $('version-badge').textContent = 'v' + version;
-    $('settings-current-version').textContent = version;
+    appVersion = await window.api.appVersion();
+    $('version-badge').textContent = 'v' + appVersion;
+    $('settings-current-version').textContent = appVersion;
+    renderStatusVersion();
   } catch {}
+  setLayoutMode(localStorage.getItem('layoutMode') || 'split');
+  const savedWidth = Number(localStorage.getItem('editorWidth'));
+  if (savedWidth >= 280) $('editor-pane').style.width = `${savedWidth}px`;
+  if (localStorage.getItem('sidebarVisible') === '1') setSidebarVisible(true);
   const draft = localStorage.getItem('draft');
   if (draft) {
     setEditorSource(draft);
     $('file-name').textContent = 'workspace.dsl (rozpracováno)';
+    await parse();
+    zoomFit();
   } else {
-    const example = await window.api.loadExample('big-bank');
-    setEditorSource(example.content);
-    $('file-name').textContent = 'big-bank.dsl (příklad)';
+    $('welcome').hidden = false;
+    renderRecent();
+    setStatus('Připraveno — otevři soubor, složku, nebo příklad.');
   }
-  await parse();
-  zoomFit();
+  updateCursorStatus();
 })();
