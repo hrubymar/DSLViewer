@@ -30,28 +30,50 @@ const DSL_KEYWORDS = new Set(('workspace model views configuration archetypes gr
   'deployment dynamic filtered custom image include exclude autolayout animation title description ' +
   'styles element relationship tags tag technology url properties perspectives healthcheck ' +
   'impliedrelationships enterprise terminology branding themes theme defaultview docs decisions').split(' '));
-function highlightDsl(source) {
+function tokenizeLine(line) {
   const pattern = new RegExp(
     '("[^"]*")' +                      // string
     '|(//.*$|#.*$)' +                  // comment
     '|(![A-Za-z]+)' +                  // directive
     '|(--[A-Za-z]+->|->)' +            // arrow
     '|\\b([A-Za-z][A-Za-z0-9]*)\\b', 'gm');
-  return source.split('\n').map(line => {
+  const segments = [];
+  let last = 0;
+  for (const m of line.matchAll(pattern)) {
+    if (m.index > last) segments.push({ start: last, end: m.index, cls: '' });
+    const [match, str, comment, directive, arrow, word] = m;
+    const cls = str ? 'tok-str' : comment ? 'tok-com' : directive ? 'tok-dir'
+      : arrow ? 'tok-arrow'
+      : (word && DSL_KEYWORDS.has(word.toLowerCase())) ? 'tok-kw' : '';
+    segments.push({ start: m.index, end: m.index + match.length, cls });
+    last = m.index + match.length;
+  }
+  if (last < line.length) segments.push({ start: last, end: line.length, cls: '' });
+  return segments;
+}
+// decorations: Map lineIndex -> [{start, end, cls}] in visible-text coords
+function highlightDsl(source, decorations) {
+  return source.split('\n').map((line, lineIndex) => {
+    const decos = (decorations && decorations.get(lineIndex)) || [];
     let out = '';
-    let last = 0;
-    for (const m of line.matchAll(pattern)) {
-      out += escapeHtml(line.slice(last, m.index));
-      const [match, str, comment, directive, arrow, word] = m;
-      if (str) out += `<span class="tok-str">${escapeHtml(str)}</span>`;
-      else if (comment) out += `<span class="tok-com">${escapeHtml(comment)}</span>`;
-      else if (directive) out += `<span class="tok-dir">${escapeHtml(directive)}</span>`;
-      else if (arrow) out += `<span class="tok-arrow">${escapeHtml(arrow)}</span>`;
-      else if (word && DSL_KEYWORDS.has(word.toLowerCase())) out += `<span class="tok-kw">${escapeHtml(word)}</span>`;
-      else out += escapeHtml(match);
-      last = m.index + match.length;
+    for (const seg of tokenizeLine(line)) {
+      // split the token segment at decoration boundaries
+      const cuts = new Set([seg.start, seg.end]);
+      for (const d of decos) {
+        if (d.start > seg.start && d.start < seg.end) cuts.add(d.start);
+        if (d.end > seg.start && d.end < seg.end) cuts.add(d.end);
+      }
+      const points = [...cuts].sort((a, b) => a - b);
+      for (let i = 0; i + 1 < points.length; i++) {
+        const [a, b] = [points[i], points[i + 1]];
+        if (a === b) continue;
+        const deco = decos.find(d => a >= d.start && b <= d.end);
+        const cls = [seg.cls, deco ? deco.cls : ''].filter(Boolean).join(' ');
+        const text = escapeHtml(line.slice(a, b));
+        out += cls ? `<span class="${cls}">${text}</span>` : text;
+      }
     }
-    return out + escapeHtml(line.slice(last));
+    return out;
   }).join('\n');
 }
 function syncHighlightScroll() {
@@ -61,18 +83,70 @@ function syncHighlightScroll() {
   $('highlight-code').style.transform =
     `translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`;
 }
+// editor decorations state (phase 3): current line, find matches, brackets
+let findMatches = [];
+let findCurrent = -1;
+function editorDecorations() {
+  const decorations = new Map();
+  const add = (offset, length, cls) => {
+    const before = editor.value.slice(0, offset);
+    const lineIndex = before.split('\n').length - 1;
+    const column = offset - (before.lastIndexOf('\n') + 1);
+    if (!decorations.has(lineIndex)) decorations.set(lineIndex, []);
+    decorations.get(lineIndex).push({ start: column, end: column + length, cls });
+  };
+  findMatches.forEach((m, i) =>
+    add(m.start, m.end - m.start, i === findCurrent ? 'find-current' : 'find-match'));
+  for (const pos of bracketPairPositions()) add(pos, 1, 'bracket-match');
+  return decorations;
+}
+function bracketPairPositions() {
+  const pos = editor.selectionStart || 0;
+  const text = editor.value;
+  const pairs = { '{': '}', '}': '{', '(': ')', ')': '(', '[': ']', ']': '[' };
+  for (const at of [pos - 1, pos]) {
+    const ch = text[at];
+    if (!ch || !pairs[ch]) continue;
+    const forward = '{(['.includes(ch);
+    let depth = 0;
+    for (let i = at; forward ? i < text.length : i >= 0; i += forward ? 1 : -1) {
+      if (text[i] === ch) depth++;
+      else if (text[i] === pairs[ch]) {
+        depth--;
+        if (!depth) return [at, i];
+      }
+    }
+  }
+  return [];
+}
+function currentLineIndex() {
+  return editor.value.slice(0, editor.selectionStart || 0).split('\n').length - 1;
+}
 function updateHighlight() {
-  const highlight = $('highlight');
   const visible = visibleLines();
-  const highlighted = highlightDsl(editor.value).split('\n');
+  const highlighted = highlightDsl(editor.value, editorDecorations()).split('\n');
+  const current = currentLineIndex();
   $('highlight-code').innerHTML = highlighted.map((html, i) => {
     const orig = visible[i] ? visible[i].orig : i + 1;
     const diags = lineDiagnostics.get(orig) || [];
     const cls = diags.some(d => d.severity === 'error') ? 'line-error'
-      : diags.length ? 'line-warning' : '';
+      : diags.length ? 'line-warning'
+      : i === current ? 'line-current' : '';
     return cls ? `<span class="${cls}">${html || ' '}</span>` : html;
   }).join('\n') + '\n';
   syncHighlightScroll();
+}
+let highlightFrame = 0;
+function scheduleHighlight() {
+  if (highlightFrame) return;
+  highlightFrame = requestAnimationFrame(() => {
+    highlightFrame = 0;
+    updateHighlight();
+    // move the gutter current-line marker without re-rendering the gutter
+    const current = currentLineIndex();
+    $('gutter').querySelectorAll('.gutter-row').forEach((row, i) =>
+      row.classList.toggle('current', i === current));
+  });
 }
 
 // ------------------------------------------------------ recent files
@@ -269,11 +343,12 @@ function getEditorSource() {
 }
 function renderGutter(visible) {
   const gutter = $('gutter');
+  const currentOrig = (visibleLines()[currentLineIndex()] || {}).orig;
   gutter.innerHTML = (visible || visibleLines()).map(v => {
     const diags = lineDiagnostics.get(v.orig) || [];
     const severity = diags.some(d => d.severity === 'error') ? 'error'
       : diags.length ? 'warning' : '';
-    return `<div class="gutter-row" data-line="${v.orig}">
+    return `<div class="gutter-row${v.orig === currentOrig ? ' current' : ''}" data-line="${v.orig}">
       <span class="gutter-marker ${severity}" data-line="${v.orig}">${severity ? '●' : ''}</span>
       <span class="gutter-fold" data-fold="${v.orig}">${v.foldEnd ? (v.folded ? '▸' : '▾') : ''}</span>
       <span class="gutter-num">${v.orig}</span>
@@ -331,15 +406,53 @@ editor.addEventListener('scroll', () => {
   syncHighlightScroll();
 });
 editor.addEventListener('keydown', (e) => {
+  if (autocompleteKey(e)) return;
   if (e.key === 'Tab') {
     e.preventDefault();
-    const { selectionStart, selectionEnd } = editor;
-    editor.setRangeText('    ', selectionStart, selectionEnd, 'end');
-    scheduleParse();
+    indentSelection(e.shiftKey);
+  }
+  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    autoIndentEnter();
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(false); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); open(); }
 });
+function indentSelection(outdent) {
+  const { selectionStart, selectionEnd, value } = editor;
+  const lineStart = value.lastIndexOf('\n', selectionStart - 1) + 1;
+  const multiline = value.slice(selectionStart, selectionEnd).includes('\n');
+  if (!multiline && !outdent) {
+    editor.setRangeText('    ', selectionStart, selectionEnd, 'end');
+    scheduleParse();
+    return;
+  }
+  const blockEnd = value.indexOf('\n', selectionEnd);
+  const end = blockEnd < 0 ? value.length : blockEnd;
+  const lines = value.slice(lineStart, end).split('\n');
+  const changed = lines.map(line => outdent
+    ? line.replace(/^( {1,4}|\t)/, '')
+    : '    ' + line);
+  editor.setRangeText(changed.join('\n'), lineStart, end, 'select');
+  scheduleParse();
+}
+function autoIndentEnter() {
+  const { selectionStart, selectionEnd, value } = editor;
+  const lineStart = value.lastIndexOf('\n', selectionStart - 1) + 1;
+  const lineBefore = value.slice(lineStart, selectionStart);
+  const indent = (lineBefore.match(/^\s*/) || [''])[0];
+  const opensBlock = /\{\s*$/.test(lineBefore.replace(/"[^"]*"/g, '""'));
+  const extra = opensBlock ? '    ' : '';
+  const closesNext = value[selectionEnd] === '}';
+  const insert = '\n' + indent + extra + (closesNext && opensBlock ? '\n' + indent : '');
+  editor.setRangeText(insert, selectionStart, selectionEnd, 'end');
+  if (closesNext && opensBlock) {
+    const pos = selectionStart + 1 + indent.length + extra.length;
+    editor.setSelectionRange(pos, pos);
+  }
+  scheduleParse();
+  updateCursorStatus();
+}
 
 function renderProblems() {
   const errors = problemsItems.filter(i => i.severity === 'error').length;
@@ -1159,6 +1272,8 @@ window.api.onMenu((action) => {
   else if (action === 'zoom-fit') zoomFit();
   else if (action === 'toggle-sidebar') toggleSidebar();
   else if (action === 'check-update') checkUpdate();
+  else if (action === 'palette') openPalette();
+  else if (action === 'find') openFind(false);
 });
 
 // draggable divider
@@ -1206,9 +1321,9 @@ function updateCursorStatus() {
   const orig = visible[lineIndex] ? visible[lineIndex].orig : lineIndex + 1;
   $('status-cursor').textContent = `Řádek ${orig}, sloupec ${column}`;
 }
-editor.addEventListener('keyup', updateCursorStatus);
-editor.addEventListener('click', updateCursorStatus);
-editor.addEventListener('select', updateCursorStatus);
+for (const event of ['keyup', 'click', 'select']) {
+  editor.addEventListener(event, () => { updateCursorStatus(); scheduleHighlight(); });
+}
 
 // ------------------------------------------------- problems panel wiring
 $('problems-toggle').addEventListener('click', () => {
@@ -1492,6 +1607,323 @@ $('btn-minimap').addEventListener('click', () => {
   document.addEventListener('mouseup', () => { dragging = false; });
 })();
 
+// ------------------------------------------------- find & replace
+$('find-bar').innerHTML =
+  '<input id="find-input" type="text" placeholder="Hledat">' +
+  '<span id="find-count"></span>' +
+  '<button id="find-prev" title="Předchozí (Shift+Enter)">↑</button>' +
+  '<button id="find-next" title="Další (Enter)">↓</button>' +
+  '<input id="replace-input" type="text" placeholder="Nahradit">' +
+  '<button id="replace-one">Nahradit</button>' +
+  '<button id="replace-all">Nahradit vše</button>' +
+  '<button id="find-close" title="Zavřít (Esc)">✕</button>';
+function computeFindMatches() {
+  const query = $('find-input').value;
+  findMatches = [];
+  if (query) {
+    const haystack = editor.value.toLowerCase();
+    const needle = query.toLowerCase();
+    let index = haystack.indexOf(needle);
+    while (index >= 0) {
+      findMatches.push({ start: index, end: index + needle.length });
+      index = haystack.indexOf(needle, index + Math.max(1, needle.length));
+    }
+  }
+  if (findCurrent >= findMatches.length) findCurrent = findMatches.length - 1;
+  $('find-count').textContent = query
+    ? (findMatches.length ? `${findCurrent + 1} / ${findMatches.length}` : '0 shod')
+    : '';
+  updateHighlight();
+}
+function gotoFindMatch(delta) {
+  if (!findMatches.length) return;
+  findCurrent = ((findCurrent + delta) % findMatches.length + findMatches.length) %
+    findMatches.length;
+  const match = findMatches[findCurrent];
+  editor.focus();
+  editor.setSelectionRange(match.start, match.end);
+  const lineIndex = editor.value.slice(0, match.start).split('\n').length - 1;
+  editor.scrollTop = Math.max(0, (lineIndex - 4) * lineHeightPx());
+  computeFindMatches();
+  updateCursorStatus();
+}
+function openFind(replace) {
+  $('find-bar').hidden = false;
+  const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd);
+  if (selected && !selected.includes('\n')) $('find-input').value = selected;
+  findCurrent = 0;
+  computeFindMatches();
+  (replace ? $('replace-input') : $('find-input')).focus();
+  $('find-input').select();
+}
+function closeFind() {
+  $('find-bar').hidden = true;
+  findMatches = [];
+  findCurrent = -1;
+  updateHighlight();
+  editor.focus();
+}
+$('find-input').addEventListener('input', () => { findCurrent = 0; computeFindMatches(); });
+$('find-next').addEventListener('click', () => gotoFindMatch(1));
+$('find-prev').addEventListener('click', () => gotoFindMatch(-1));
+$('find-close').addEventListener('click', closeFind);
+for (const id of ['find-input', 'replace-input']) {
+  $(id).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); gotoFindMatch(e.shiftKey ? -1 : 1); }
+    if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+  });
+}
+$('replace-one').addEventListener('click', () => {
+  if (findCurrent < 0 || !findMatches[findCurrent]) return;
+  const match = findMatches[findCurrent];
+  editor.setRangeText($('replace-input').value, match.start, match.end, 'end');
+  scheduleParse();
+  computeFindMatches();
+  if (findMatches.length) gotoFindMatch(0);
+});
+$('replace-all').addEventListener('click', () => {
+  if (!findMatches.length) return;
+  const replacement = $('replace-input').value;
+  let text = editor.value;
+  for (const match of [...findMatches].reverse()) {
+    text = text.slice(0, match.start) + replacement + text.slice(match.end);
+  }
+  const count = findMatches.length;
+  editor.value = text;
+  scheduleParse();
+  findCurrent = 0;
+  computeFindMatches();
+  setStatus(`Nahrazeno ${count} výskytů.`);
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault(); openFind(false);
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+    e.preventDefault(); openFind(true);
+  }
+});
+
+// ------------------------------------------------- autocomplete
+const DSL_KEYWORD_COMPLETIONS = ('workspace model views configuration archetypes group ' +
+  'person softwareSystem container component deploymentEnvironment deploymentNode ' +
+  'infrastructureNode containerInstance softwareSystemInstance deploymentGroup element ' +
+  'systemLandscape systemContext deployment dynamic filtered custom image include exclude ' +
+  'autoLayout animation title description styles relationship tags tag technology url ' +
+  'properties perspectives healthCheck impliedRelationships enterprise terminology branding ' +
+  'themes theme defaultView docs decisions').split(' ');
+let autocompleteItems = [];
+let autocompleteIndex = 0;
+let autocompleteWordStart = 0;
+function currentWord() {
+  const pos = editor.selectionStart || 0;
+  let start = pos;
+  while (start > 0 && /[A-Za-z0-9_]/.test(editor.value[start - 1])) start--;
+  return { start, word: editor.value.slice(start, pos) };
+}
+function showAutocomplete(force) {
+  const { start, word } = currentWord();
+  if (!force && word.length < 2) { hideAutocomplete(); return; }
+  // not inside a string on this line
+  const lineStart = editor.value.lastIndexOf('\n', start - 1) + 1;
+  const before = editor.value.slice(lineStart, start);
+  if ((before.match(/"/g) || []).length % 2 === 1) { hideAutocomplete(); return; }
+  const lower = word.toLowerCase();
+  const candidates = [
+    ...DSL_KEYWORD_COMPLETIONS.map(text => ({ text, kind: 'klíčové slovo' })),
+    ...currentModel.elements.map(e => ({ text: e.id, kind: e.type || 'prvek' })),
+  ].filter(c => c.text.toLowerCase().startsWith(lower) && c.text !== word);
+  const seen = new Set();
+  autocompleteItems = candidates.filter(c =>
+    !seen.has(c.text) && seen.add(c.text)).slice(0, 12);
+  if (!autocompleteItems.length) { hideAutocomplete(); return; }
+  autocompleteIndex = 0;
+  autocompleteWordStart = start;
+  renderAutocomplete();
+  positionAutocomplete(start);
+}
+function renderAutocomplete() {
+  const box = $('autocomplete');
+  box.innerHTML = autocompleteItems.map((item, i) =>
+    `<button data-ac="${i}" class="${i === autocompleteIndex ? 'active' : ''}">` +
+    `<span>${escapeHtml(item.text)}</span><span class="ac-kind">${escapeHtml(item.kind)}</span></button>`).join('');
+  box.hidden = false;
+  box.querySelectorAll('[data-ac]').forEach(btn =>
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      acceptAutocomplete(Number(btn.dataset.ac));
+    }));
+}
+let charWidthCache = 0;
+function positionAutocomplete(wordStart) {
+  if (!charWidthCache) {
+    const ctx = document.createElement('canvas').getContext('2d');
+    const size = parseInt(getComputedStyle(document.documentElement)
+      .getPropertyValue('--editor-font-size'), 10) || 13;
+    ctx.font = `${size}px Consolas, "DejaVu Sans Mono", monospace`;
+    charWidthCache = ctx.measureText('M').width;
+  }
+  const before = editor.value.slice(0, wordStart);
+  const lineIndex = before.split('\n').length - 1;
+  const column = wordStart - (before.lastIndexOf('\n') + 1);
+  const box = $('autocomplete');
+  box.style.left = `${Math.max(0, 12 + column * charWidthCache - editor.scrollLeft)}px`;
+  box.style.top = `${12 + (lineIndex + 1) * lineHeightPx() - editor.scrollTop}px`;
+}
+function hideAutocomplete() { $('autocomplete').hidden = true; autocompleteItems = []; }
+function acceptAutocomplete(index) {
+  const item = autocompleteItems[index];
+  if (!item) return;
+  editor.setRangeText(item.text, autocompleteWordStart, editor.selectionStart, 'end');
+  hideAutocomplete();
+  editor.focus();
+  scheduleParse();
+  updateCursorStatus();
+}
+function autocompleteKey(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key === ' ') {
+    e.preventDefault();
+    showAutocomplete(true);
+    return true;
+  }
+  if ($('autocomplete').hidden) return false;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    autocompleteIndex = (autocompleteIndex +
+      (e.key === 'ArrowDown' ? 1 : -1) + autocompleteItems.length) % autocompleteItems.length;
+    renderAutocomplete();
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    acceptAutocomplete(autocompleteIndex);
+    return true;
+  }
+  if (e.key === 'Escape') { e.preventDefault(); hideAutocomplete(); return true; }
+  return false;
+}
+editor.addEventListener('input', () => {
+  if (!$('find-bar').hidden) computeFindMatches();
+  showAutocomplete(false);
+});
+editor.addEventListener('blur', () => setTimeout(hideAutocomplete, 150));
+
+// ------------------------------------------------- command palette
+function paletteCommands() {
+  const commands = [
+    { label: 'Otevřít soubor…', hint: 'Ctrl+O', action: open },
+    { label: 'Otevřít složku…', hint: 'Ctrl+Shift+O', action: openFolder },
+    { label: 'Uložit', hint: 'Ctrl+S', action: () => save(false) },
+    { label: 'Uložit jako…', hint: 'Ctrl+Shift+S', action: () => save(true) },
+    { label: 'Hledat v editoru', hint: 'Ctrl+F', action: () => openFind(false) },
+    { label: 'Hledat a nahradit', hint: 'Ctrl+H', action: () => openFind(true) },
+    { label: 'Boční panel souborů', hint: 'Ctrl+B', action: toggleSidebar },
+    { label: 'Jen editor', hint: 'Ctrl+1', action: () => setLayoutMode('editor') },
+    { label: 'Editor i diagram', hint: 'Ctrl+2', action: () => setLayoutMode('split') },
+    { label: 'Jen diagram', hint: 'Ctrl+3', action: () => setLayoutMode('diagram') },
+    { label: 'Přizpůsobit diagram oknu', hint: 'Ctrl+0', action: zoomFit },
+    { label: 'Reset layoutu pohledu', action: resetLayout },
+    { label: 'Minimapa zap/vyp', action: () => $('btn-minimap').click() },
+    { label: 'Dokumentace a ADR', action: openDocs },
+    { label: 'Nastavení', hint: 'Ctrl+,', action: () => openSettings('general') },
+    { label: 'Zkontrolovat aktualizace', action: checkUpdate },
+    { label: 'Příklad: Getting Started', action: () => loadExample('getting-started') },
+    { label: 'Příklad: Big Bank plc', action: () => loadExample('big-bank') },
+  ];
+  for (const [format, label] of EXPORT_FORMATS) {
+    commands.push({ label: `Export: ${label}`, action: () => doExport(format) });
+  }
+  for (const view of currentViews) {
+    commands.push({ label: `Pohled: ${view.title}`, hint: view.type, action: async () => {
+      currentViewKey = view.key;
+      await showView();
+      zoomFit();
+      renderFileTree();
+    } });
+  }
+  for (const file of recentFiles()) {
+    commands.push({ label: `Nedávný: ${file.split(/[\\/]/).pop()}`, hint: file,
+      action: () => openRecentFile(file) });
+  }
+  return commands;
+}
+let paletteItems = [];
+let paletteIndex = 0;
+function renderPalette() {
+  const query = $('palette-input').value.trim().toLowerCase();
+  paletteItems = paletteCommands().filter(c =>
+    !query || c.label.toLowerCase().includes(query));
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  $('palette-list').innerHTML = paletteItems.map((c, i) =>
+    `<button data-palette="${i}" class="${i === paletteIndex ? 'active' : ''}">` +
+    `<span>${escapeHtml(c.label)}</span>` +
+    (c.hint ? `<span class="palette-hint">${escapeHtml(c.hint)}</span>` : '') +
+    '</button>').join('') || '<div class="menu-empty">Žádný příkaz</div>';
+  $('palette-list').querySelectorAll('[data-palette]').forEach(btn =>
+    btn.addEventListener('click', () => runPaletteCommand(Number(btn.dataset.palette))));
+}
+function openPalette() {
+  $('palette-overlay').hidden = false;
+  $('palette-input').value = '';
+  paletteIndex = 0;
+  renderPalette();
+  $('palette-input').focus();
+}
+function closePalette() {
+  $('palette-overlay').hidden = true;
+  editor.focus();
+}
+function runPaletteCommand(index) {
+  const command = paletteItems[index];
+  closePalette();
+  if (command) command.action();
+}
+$('palette-input').addEventListener('input', () => { paletteIndex = 0; renderPalette(); });
+$('palette-input').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    paletteIndex = (paletteIndex + (e.key === 'ArrowDown' ? 1 : -1) +
+      paletteItems.length) % Math.max(1, paletteItems.length);
+    renderPalette();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    runPaletteCommand(paletteIndex);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closePalette();
+  }
+});
+$('palette-overlay').addEventListener('click', (e) => {
+  if (e.target === $('palette-overlay')) closePalette();
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+    e.preventDefault();
+    openPalette();
+  }
+  if (e.key === 'Escape') {
+    $('context-menu').hidden = true;
+    closeMenus();
+  }
+});
+
+// ------------------------------------------------- editor font size
+function applyEditorFontSize(size) {
+  const clamped = Math.min(18, Math.max(12, Number(size) || 13));
+  document.documentElement.style.setProperty('--editor-font-size', `${clamped}px`);
+  // integer line-height keeps highlight layer and textarea in sync
+  document.documentElement.style.setProperty('--editor-line-height',
+    `${Math.round(clamped * 1.55)}px`);
+  $('settings-font-size').value = clamped;
+  $('settings-font-size-value').textContent = `${clamped} px`;
+  charWidthCache = 0;
+  localStorage.setItem('editorFontSize', String(clamped));
+  renderGutter();
+  updateHighlight();
+}
+$('settings-font-size').addEventListener('input', (e) =>
+  applyEditorFontSize(e.target.value));
+
 function escapeHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1504,6 +1936,7 @@ function escapeHtml(s) {
     $('settings-current-version').textContent = appVersion;
     renderStatusVersion();
   } catch {}
+  applyEditorFontSize(localStorage.getItem('editorFontSize') || 13);
   setLayoutMode(localStorage.getItem('layoutMode') || 'split');
   const savedWidth = Number(localStorage.getItem('editorWidth'));
   if (savedWidth >= 280) $('editor-pane').style.width = `${savedWidth}px`;

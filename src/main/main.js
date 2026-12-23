@@ -121,6 +121,8 @@ function createWindow() {
         { label: 'Oddálit', accelerator: 'CmdOrCtrl+-', click: send('zoom-out') },
         { label: 'Přizpůsobit oknu', accelerator: 'CmdOrCtrl+0', click: send('zoom-fit') },
         { label: 'Boční panel souborů', accelerator: 'CmdOrCtrl+B', click: send('toggle-sidebar') },
+        { label: 'Hledat v editoru', accelerator: 'CmdOrCtrl+F', click: send('find') },
+        { label: 'Paleta příkazů', accelerator: 'CmdOrCtrl+Shift+P', click: send('palette') },
         { type: 'separator' },
         { label: 'Jen editor', accelerator: 'CmdOrCtrl+1', click: send('layout:editor') },
         { label: 'Editor i diagram', accelerator: 'CmdOrCtrl+2', click: send('layout:split') },

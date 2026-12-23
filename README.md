@@ -138,6 +138,41 @@ z `structurizr-dsl/src/test/resources/dsl/*.dsl` projde
 51 prvků, 27 vztahů, 7 pohledů). To neznamená plnou sémantickou paritu —
 některé konstrukty se jen přeskočí s varováním (viz níže).
 
+## Ovládání a klávesové zkratky
+
+Toolbar nahoře má vždy viditelné **Otevřít / Složka / Uložit / Export /
+Nedávné / Příklad**; dokumentace a nastavení jsou v levém activity baru.
+Soubor `.dsl`/`.json` i celou složku lze přetáhnout do okna. Bez otevřeného
+souboru (a bez rozpracovaného draftu) se ukáže uvítací obrazovka s nedávnými
+soubory a příklady. Stavový řádek dole ukazuje počty chyb/varování (klik
+otevře panel problémů; klik na problém skočí na řádek), pozici kurzoru,
+statistiky modelu a verzi s indikátorem aktualizace.
+
+Panel složky obsahuje u otevřeného souboru podsložky **Objekty / Vazby /
+Pohledy** s křížovým zvýrazňováním; hledání v panelu filtruje soubory,
+pohledy, objekty i vazby a každá sekce vykresluje nejvýš 200 položek
+(zbytek přes „Zobrazit vše"). V diagramu: dvojklik na prvek skočí na jeho
+definici v DSL, Ctrl+klik na identifikátor v editoru zvýrazní prvek
+v diagramu, pravé tlačítko otevře kontextové menu a vpravo dole je
+skrývatelná minimapa nad ovládáním zoomu.
+
+| Zkratka | Akce |
+| --- | --- |
+| Ctrl+O / Ctrl+Shift+O | Otevřít soubor / složku |
+| Ctrl+S / Ctrl+Shift+S | Uložit / Uložit jako |
+| Ctrl+B | Boční panel |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | Jen editor / split / jen diagram |
+| Ctrl+F / Ctrl+H | Hledat / hledat a nahradit |
+| Ctrl+Mezera | Našeptávač (klíčová slova + identifikátory prvků) |
+| Ctrl+Shift+P | Paleta příkazů |
+| Ctrl+, | Nastavení (vzhled, velikost písma editoru, verze) |
+| Ctrl++ / Ctrl+− / Ctrl+0 | Zoom diagramu / přizpůsobit oknu |
+| Alt+← / Alt+→ | Historie pohledů zpět / vpřed |
+| Tab / Shift+Tab | Odsadit / předsadit výběr |
+
+Editor zvýrazňuje aktuální řádek a párové závorky, po Enteru drží odsazení
+a našeptává i automaticky při psaní identifikátoru.
+
 ## Co (zatím) neumí
 
 - `!script` / inline skripty (v originále Groovy/JRuby/Kotlin) — přeskočí se
