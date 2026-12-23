@@ -26,13 +26,13 @@ main { flex: 1; display: flex; min-height: 0; }
 .editor-wrap { flex: 1; display: flex; min-height: 0; background: #171d28; }
 #line-numbers {
   margin: 0; padding: 12px 8px; text-align: right; color: #55647a;
-  font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace;
+  font: 13px/20px Consolas, "DejaVu Sans Mono", monospace;
   overflow: hidden; user-select: none; min-width: 44px;
 }
 #editor {
   flex: 1; border: 0; outline: 0; resize: none; padding: 12px;
   background: transparent; color: #e8ecf3; caret-color: #5ea9e6;
-  font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace; tab-size: 4;
+  font: 13px/20px Consolas, "DejaVu Sans Mono", monospace; tab-size: 4;
 }
 #problems {
   max-height: 150px; overflow: auto; padding: 6px 12px; font-size: 12.5px;
@@ -172,7 +172,7 @@ body[data-theme="light"] #btn-settings-install { background: #1168bd; color: #ff
 .editor-stack #editor::selection { background: rgba(94,169,230,.35); }
 #highlight {
   position: absolute; inset: 0; margin: 0; overflow: hidden;
-  padding: 12px; font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace; tab-size: 4;
+  padding: 12px; font: 13px/20px Consolas, "DejaVu Sans Mono", monospace; tab-size: 4;
   color: #d7e0ec; white-space: pre; pointer-events: none;
 }
 #highlight .tok-kw { color: #5ea9e6; font-weight: 600; }
@@ -227,11 +227,11 @@ button.tree-dir {
 .editor-wrap { position: relative; }
 #gutter {
   padding: 12px 4px 12px 8px; overflow: hidden; user-select: none;
-  font: 13.5px/1.5 Consolas, "DejaVu Sans Mono", monospace;
+  font: 13px/20px Consolas, "DejaVu Sans Mono", monospace;
   color: #55647a; min-width: 64px; text-align: right;
 }
 body[data-theme="light"] #gutter { color: #9aa9bc; }
-.gutter-row { height: 20.25px; display: flex; justify-content: flex-end; gap: 3px; align-items: center; }
+.gutter-row { height: 20px; display: flex; justify-content: flex-end; gap: 3px; align-items: center; }
 .gutter-marker { width: 12px; font-size: 10px; cursor: pointer; }
 .gutter-marker.error { color: #ff5a5a; }
 .gutter-marker.warning { color: #e6b85e; }
@@ -315,3 +315,34 @@ body[data-theme="light"] #zoom-controls {
 body[data-theme="light"] #zoom-controls button { color: #1c2735; }
 body[data-theme="light"] #zoom-controls button:hover { background: #e4ebf5; }
 body[data-theme="light"] #zoom-level { color: #5a6b80; }
+
+/* ---------------------------------- Fluent-style ribbon + sidebar actions */
+#ribbon {
+  background: linear-gradient(180deg, rgba(127,150,180,.14), rgba(127,150,180,.05));
+  border-bottom: 1px solid rgba(127,150,180,.35);
+  box-shadow: 0 1px 4px rgba(0,0,0,.18);
+  padding: 6px 12px 4px;
+}
+.ribbon-group { border-right: 1px solid rgba(127,150,180,.28); padding: 2px 12px 16px; }
+#ribbon button {
+  border: 1px solid transparent; background: transparent; border-radius: 6px;
+  padding: 5px 10px; transition: background .12s, border-color .12s;
+}
+#ribbon button:hover { background: rgba(94,169,230,.16); border-color: rgba(94,169,230,.45); }
+#ribbon button:active { background: rgba(94,169,230,.30); }
+#ribbon select, .sidebar-actions select {
+  border: 1px solid rgba(127,150,180,.45); border-radius: 6px;
+  padding: 5px 7px; background: rgba(127,150,180,.10); color: inherit;
+}
+.sidebar-actions {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  padding: 8px; border-bottom: 1px solid rgba(127,150,180,.25);
+}
+.sidebar-actions button {
+  display: flex; align-items: center; gap: 6px; justify-content: center;
+  border: 1px solid rgba(127,150,180,.45); border-radius: 6px;
+  padding: 6px 8px; background: rgba(127,150,180,.10); color: inherit; cursor: pointer;
+}
+.sidebar-actions button:hover { background: rgba(94,169,230,.18); border-color: rgba(94,169,230,.55); }
+.sidebar-actions select { grid-column: 1 / -1; width: 100%; }
+.sidebar-actions .ribbon-icon { font-size: 14px; }

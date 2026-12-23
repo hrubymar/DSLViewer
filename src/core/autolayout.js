@@ -75,6 +75,34 @@ function layeredLayout(nodeIds, rawEdges, options = {}) {
     rawEdges.filter(e => ids.has(e.sourceId) && ids.has(e.destinationId) &&
       e.sourceId !== e.destinationId));
   const rank = assignRanks(nodeIds, edges, options.fixedRanks);
+  // Compact very deep layouts (long dependency chains): merge adjacent
+  // ranks with no direct edge between them until the diagram is closer
+  // to square. Without this a 60-deep chain is one tall column with
+  // huge sweeping edges, which is unreadable even though dot does it too.
+  {
+    const maxRanks = Math.max(12, Math.ceil(Math.sqrt(nodeIds.length) * 1.6));
+    const edgePairs = new Set(edges.map(e => `${e.sourceId}->${e.destinationId}`));
+    let guard = 0;
+    while (guard++ < 500) {
+      const ranks = [...new Set(rank.values())].sort((a, b) => a - b);
+      if (ranks.length <= maxRanks) break;
+      const byRank = new Map(ranks.map(r => [r, nodeIds.filter(id => rank.get(id) === r)]));
+      let best = null;
+      for (let i = 0; i + 1 < ranks.length; i++) {
+        const a = byRank.get(ranks[i]), b = byRank.get(ranks[i + 1]);
+        let links = 0;
+        for (const x of a) for (const y of b) if (edgePairs.has(`${x}->${y}`)) links++;
+        const score = links * 100 + a.length + b.length;
+        if (!best || score < best.score) best = { from: ranks[i + 1], to: ranks[i], score };
+      }
+      if (!best) break;
+      for (const id of nodeIds) if (rank.get(id) === best.from) rank.set(id, best.to);
+      // renumber ranks densely, preserving order
+      const sorted = [...new Set(rank.values())].sort((a, b) => a - b);
+      const remap = new Map(sorted.map((r, i) => [r, i]));
+      for (const id of nodeIds) rank.set(id, remap.get(rank.get(id)));
+    }
+  }
   const minRank = Math.min(0, ...rank.values());
   if (minRank < 0) for (const [id, r] of rank) rank.set(id, r - minRank);
   const maxRank = Math.max(0, ...rank.values());
@@ -90,6 +118,10 @@ function layeredLayout(nodeIds, rawEdges, options = {}) {
   const chains = new Map(); // edgeId -> [source, dummy..., destination]
   const layerEdges = []; // {from, to} between adjacent layers (incl. dummies)
   for (const e of edges) {
+    if (rank.get(e.destinationId) <= rank.get(e.sourceId)) {
+      chains.set(e.id, [e.sourceId, e.destinationId]);
+      continue;
+    }
     const chain = [e.sourceId];
     let prev = e.sourceId;
     for (let r = rank.get(e.sourceId) + 1; r < rank.get(e.destinationId); r++) {
@@ -187,13 +219,20 @@ function layeredLayout(nodeIds, rawEdges, options = {}) {
   // barycentre of their neighbours while keeping node separation
   const crossStep = (horizontal ? nodeH : nodeW) + nodeGap;
   const mainStep = (horizontal ? nodeW : nodeH) + rankGap;
-  const maxInLayer = Math.max(1, ...layers.map(l => l.length));
-  const crossSize = maxInLayer * crossStep;
+  // dummy nodes (edge waypoints) need only a narrow slot, not a full
+  // node width -- otherwise long edges blow up the whole diagram
+  const slotOf = (id) => id.startsWith('__dummy_') ? 28 : crossStep;
+  const layerWidth = (layer) => layer.reduce((sum, id) => sum + slotOf(id), 0);
+  const crossSize = Math.max(1, ...layers.map(layerWidth));
   const cross = new Map();
   layers.forEach((layer) => {
-    const offset = (crossSize - layer.length * crossStep) / 2;
-    layer.forEach((id, i) => cross.set(id, offset + i * crossStep + crossStep / 2));
+    let cursor = (crossSize - layerWidth(layer)) / 2;
+    for (const id of layer) {
+      cross.set(id, cursor + slotOf(id) / 2);
+      cursor += slotOf(id);
+    }
   });
+  const separation = (a, b) => (slotOf(a) + slotOf(b)) / 2;
   for (let iter = 0; iter < 12; iter++) {
     for (const layer of layers) {
       for (const id of layer) {
@@ -205,13 +244,18 @@ function layeredLayout(nodeIds, rawEdges, options = {}) {
       // enforce separation in layer order
       const sorted = [...layer].sort((a, b) => order.get(a) - order.get(b));
       for (let i = 1; i < sorted.length; i++) {
-        const min = cross.get(sorted[i - 1]) + crossStep;
+        const min = cross.get(sorted[i - 1]) + separation(sorted[i - 1], sorted[i]);
         if (cross.get(sorted[i]) < min) cross.set(sorted[i], min);
       }
       for (let i = sorted.length - 2; i >= 0; i--) {
-        const max = cross.get(sorted[i + 1]) - crossStep;
+        const max = cross.get(sorted[i + 1]) - separation(sorted[i], sorted[i + 1]);
         if (cross.get(sorted[i]) > max) cross.set(sorted[i], max);
       }
+      // recentre the layer so separation enforcement cannot drift the
+      // whole diagram sideways iteration after iteration
+      const mean = sorted.reduce((sum, id) => sum + cross.get(id), 0) / sorted.length;
+      const shift = crossSize / 2 - mean;
+      for (const id of sorted) cross.set(id, cross.get(id) + shift);
     }
   }
   // final pass: cross coordinates must respect the crossing-minimised
@@ -221,7 +265,7 @@ function layeredLayout(nodeIds, rawEdges, options = {}) {
     const values = sorted.map(id => cross.get(id)).sort((a, b) => a - b);
     sorted.forEach((id, i) => cross.set(id, values[i]));
     for (let i = 1; i < sorted.length; i++) {
-      const min = cross.get(sorted[i - 1]) + crossStep;
+      const min = cross.get(sorted[i - 1]) + separation(sorted[i - 1], sorted[i]);
       if (cross.get(sorted[i]) < min) cross.set(sorted[i], min);
     }
   }

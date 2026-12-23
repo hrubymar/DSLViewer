@@ -10,37 +10,13 @@
 <header id="ribbon">
   <div class="brand">DSL<span>Viewer</span> <span id="version-badge" class="version-badge"></span></div>
   <div class="ribbon-group">
-    <button id="btn-open" title="Otevřít soubor (Ctrl+O)"><span class="ribbon-icon">📂</span>Otevřít</button>
-    <button id="btn-open-folder" title="Otevřít složku (Ctrl+Shift+O)"><span class="ribbon-icon">🗂</span>Složka</button>
     <button id="btn-save" title="Uložit (Ctrl+S)"><span class="ribbon-icon">💾</span>Uložit</button>
-    <select id="recent-select" title="Nedávné soubory"><option value="">Nedávné…</option></select>
-    <select id="example-select" title="Příklady">
-      <option value="">Příklad…</option>
-      <option value="getting-started">Getting Started</option>
-      <option value="big-bank">Big Bank plc</option>
-    </select>
     <span class="ribbon-label">Soubor</span>
   </div>
   <div class="ribbon-group">
     <select id="view-select" title="Pohled"></select>
     <button id="btn-docs" title="Dokumentace a ADR"><span class="ribbon-icon">📖</span>Dokumentace</button>
     <span class="ribbon-label">Pohled</span>
-  </div>
-  <div class="ribbon-group">
-    <select id="export-select" title="Export">
-      <option value="">Export…</option>
-      <option value="svg">SVG</option>
-      <option value="png">PNG</option>
-      <option value="mermaid">Mermaid</option>
-      <option value="plantuml">PlantUML (C4)</option>
-      <option value="dot">Graphviz DOT</option>
-      <option value="json">Structurizr JSON</option>
-      <option value="websequencediagrams">WebSequenceDiagrams</option>
-      <option value="ilograph">Ilograph (YAML)</option>
-      <option value="theme">Téma (JSON)</option>
-      <option value="dsl">DSL</option>
-    </select>
-    <span class="ribbon-label">Export</span>
   </div>
   <div class="spacer"></div>
   <div class="ribbon-group">
@@ -68,6 +44,29 @@
       <button id="btn-expand-all" title="Rozbalit vše">⊞</button>
       <button id="btn-collapse-all" title="Sbalit vše">⊟</button>
       <button id="btn-close-folder" title="Skrýt panel">✕</button>
+    </div>
+    <div class="sidebar-actions">
+      <button id="btn-open" title="Otevřít soubor (Ctrl+O)"><span class="ribbon-icon">📂</span>Otevřít</button>
+      <button id="btn-open-folder" title="Otevřít složku (Ctrl+Shift+O)"><span class="ribbon-icon">🗂</span>Složka</button>
+      <select id="recent-select" title="Nedávné soubory"><option value="">Nedávné…</option></select>
+      <select id="example-select" title="Příklady">
+      <option value="">Příklad…</option>
+      <option value="getting-started">Getting Started</option>
+      <option value="big-bank">Big Bank plc</option>
+    </select>
+      <select id="export-select" title="Export">
+      <option value="">Export…</option>
+      <option value="svg">SVG</option>
+      <option value="png">PNG</option>
+      <option value="mermaid">Mermaid</option>
+      <option value="plantuml">PlantUML (C4)</option>
+      <option value="dot">Graphviz DOT</option>
+      <option value="json">Structurizr JSON</option>
+      <option value="websequencediagrams">WebSequenceDiagrams</option>
+      <option value="ilograph">Ilograph (YAML)</option>
+      <option value="theme">Téma (JSON)</option>
+      <option value="dsl">DSL</option>
+    </select>
     </div>
     <input id="folder-search" type="search" placeholder="Hledat soubor nebo pohled…">
     <div id="file-tree"></div>
