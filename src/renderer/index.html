@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="cs">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
@@ -40,7 +40,7 @@
     </div>
   </div>
   <div class="spacer"></div>
-  <div class="layout-switch" role="group" aria-label="Režim rozložení">
+  <div class="layout-switch" role="group" aria-label="Layout mode" data-i18n-aria="layoutMode">
     <button id="layout-editor" data-i18n-title="editorOnly" title="">
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M4 5.5h8M4 8h8M4 10.5h5"/></svg></button>
     <button id="layout-split" data-i18n-title="split" title="">
@@ -68,7 +68,7 @@
   </nav>
   <aside id="sidebar" hidden>
     <div class="pane-title sidebar-title">
-      <span id="folder-name">Složka</span>
+      <span id="folder-name">Folder</span>
       <button id="btn-rescan" class="icon-btn" data-i18n-title="rescan" title="">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.7 1.8v3h-3"/></svg></button>
       <button id="btn-expand-all" class="icon-btn" data-i18n-title="expandAll" title="">
@@ -80,7 +80,7 @@
     </div>
     <input id="folder-search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search file, view, object…">
     <div id="file-tree"></div>
-    <div id="sidebar-resizer" title="Změnit šířku panelu"></div>
+    <div id="sidebar-resizer" data-i18n-title="resizePanel" title=""></div>
   </aside>
   <aside id="model-panel" hidden>
     <div class="pane-title sidebar-title">
@@ -105,8 +105,8 @@
     </div>
     <div id="problems" hidden>
       <div class="problems-head">
-        <button id="problems-toggle" title="Sbalit/rozbalit problémy">▾ <span data-i18n="problems">Problems</span> <span id="problems-count"></span></button>
-        <div class="problems-filters" role="group" aria-label="Filtr problémů">
+        <button id="problems-toggle" data-i18n-title="collapseExpandProblems" title=""><span id="problems-arrow">▾</span> <span data-i18n="problems">Problems</span> <span id="problems-count"></span></button>
+        <div class="problems-filters" role="group" aria-label="Problems filter">
           <button data-problems-filter="all" class="active" data-i18n="all">All</button>
           <button data-problems-filter="error" data-i18n="errors">Errors</button>
           <button data-problems-filter="warning" data-i18n="warnings">Warnings</button>
@@ -132,24 +132,23 @@
         <button id="btn-zoom-out" data-i18n-title="zoomOut" title="">−</button>
         <span id="zoom-level">100 %</span>
         <button id="btn-zoom-in" data-i18n-title="zoomIn" title="">+</button>
-        <button id="btn-zoom-fit" data-i18n-title="fit" title="">Fit</button>
+        <button id="btn-zoom-fit" data-i18n-title="fit" title=""><span data-i18n="fitShort">Fit</span></button>
         <button id="btn-minimap" data-i18n-title="minimap" title="">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><rect x="8" y="7" width="5" height="4.5"/></svg></button>
-        <button id="btn-reset-layout" data-i18n-title="resetLayout" title="">Reset layoutu</button>
+        <button id="btn-reset-layout" data-i18n-title="resetLayout" title=""><span data-i18n="resetLayoutShort">Reset layout</span></button>
     </div>
   </section>
   <section id="welcome" hidden>
     <div class="welcome-card">
       <h1>DSL<span>Viewer</span></h1>
-      <p>Prohlížeč a editor Structurizr DSL (C4 model). Otevři soubor, celou složku,
-         nebo začni ukázkou. Soubor i složku můžeš také přetáhnout do okna.</p>
+      <p data-i18n="welcomeText">Viewer and editor for Structurizr DSL (C4 model).</p>
       <div class="welcome-actions">
-        <button id="welcome-open">Otevřít soubor…</button>
-        <button id="welcome-open-folder">Otevřít složku…</button>
+        <button id="welcome-open" data-i18n="welcomeOpenFile">Open file…</button>
+        <button id="welcome-open-folder" data-i18n="welcomeOpenFolder">Open folder…</button>
       </div>
-      <h2>Nedávné</h2>
+      <h2 data-i18n="recent">Recent</h2>
       <div id="welcome-recent"></div>
-      <h2>Příklady</h2>
+      <h2 data-i18n="examplesShort">Examples</h2>
       <div class="welcome-examples">
         <button data-example="getting-started">Getting Started</button>
         <button data-example="big-bank">Big Bank plc</button>
@@ -158,36 +157,36 @@
   </section>
 </main>
 <footer id="statusbar">
-  <span id="status">Připraveno</span>
+  <span id="status"></span>
   <span class="spacer"></span>
-  <button id="status-problems" class="status-item" title="Zobrazit problémy" hidden></button>
-  <span id="status-cursor" class="status-item">Řádek 1, sloupec 1</span>
+  <button id="status-problems" class="status-item" data-i18n-title="showProblems" title="" hidden></button>
+  <span id="status-cursor" class="status-item"></span>
   <span id="status-stats" class="status-item"></span>
-  <button id="status-version" class="status-item" title="Verze a aktualizace"></button>
+  <button id="status-version" class="status-item" data-i18n-title="versionAndUpdates" title=""></button>
 </footer>
-<div id="drop-overlay" hidden><div>Pusť soubor .dsl/.json nebo složku</div></div>
+<div id="drop-overlay" hidden><div data-i18n="dropHere">Drop a .dsl/.json file or a folder</div></div>
 <div id="context-menu" class="menu" role="menu" hidden></div>
 <div id="palette-overlay" hidden>
-  <div id="palette" role="dialog" aria-label="Paleta příkazů">
-    <input id="palette-input" type="text" placeholder="Zadej příkaz…">
+  <div id="palette" role="dialog" aria-label="Command palette">
+    <input id="palette-input" type="text" data-i18n-placeholder="palettePlaceholder" placeholder="Type a command…">
     <div id="palette-list"></div>
   </div>
 </div>
 <div id="docs-overlay" hidden>
-  <div id="docs-dialog" role="dialog" aria-label="Dokumentace">
+  <div id="docs-dialog" role="dialog" aria-label="Documentation">
     <div class="settings-head">
-      <strong>Dokumentace a rozhodnutí</strong>
-      <button id="btn-close-docs" class="icon-btn" title="Zavřít">
+      <strong data-i18n="documentationTitle">Documentation and decisions</strong>
+      <button id="btn-close-docs" class="icon-btn" data-i18n-title="close" title="">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
     <div id="docs-content"></div>
   </div>
 </div>
 <div id="settings-overlay" hidden>
-  <div id="settings-dialog" role="dialog" aria-label="Nastavení">
+  <div id="settings-dialog" role="dialog" aria-label="Settings">
     <div class="settings-head">
-      <strong>Nastavení</strong>
-      <button id="btn-close-settings" class="icon-btn" title="Zavřít">
+      <strong data-i18n="settingsTitle">Settings</strong>
+      <button id="btn-close-settings" class="icon-btn" data-i18n-title="close" title="">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
     <div class="settings-tabs">
@@ -199,26 +198,26 @@
       <label class="radio-row"><input type="radio" name="theme" value="system"> <span data-i18n="system">System</span></label>
       <label class="radio-row"><input type="radio" name="theme" value="light"> <span data-i18n="light">Light</span></label>
       <label class="radio-row"><input type="radio" name="theme" value="dark"> <span data-i18n="dark">Dark</span></label>
-      <p class="settings-note">Diagram zůstává na bílém pozadí jako v exportu, mění se vzhled aplikace.</p>
+      <p class="settings-note" data-i18n="diagramNote"></p>
       <h3 data-i18n="language">Language</h3>
       <label class="radio-row"><select id="language-select">
         <option value="en">English</option>
         <option value="cs">Čeština</option>
         <option value="hr">Hrvatski</option>
       </select></label>
-      <h3>Editor</h3>
-      <label class="radio-row">Velikost písma
+      <h3 data-i18n="editorHeading">Editor</h3>
+      <label class="radio-row"><span data-i18n="fontSize">Font size</span>
         <input id="settings-font-size" type="range" min="12" max="18" step="1">
         <span id="settings-font-size-value"></span>
       </label>
     </section>
     <section class="settings-page" id="settings-version" hidden>
-      <h3>Verze aplikace</h3>
-      <p>Aktuální verze: <strong id="settings-current-version">…</strong></p>
-      <p id="settings-update-status">Aktualizace se kontroluje automaticky po startu a každých 6 hodin.</p>
+      <h3 data-i18n="appVersionHeading">App version</h3>
+      <p><span data-i18n="currentVersionLabel">Current version:</span> <strong id="settings-current-version">…</strong></p>
+      <p id="settings-update-status"></p>
       <div class="settings-actions">
-        <button id="btn-settings-check">Zkontrolovat aktualizace</button>
-        <button id="btn-settings-install" hidden>Stáhnout a nainstalovat</button>
+        <button id="btn-settings-check" data-i18n="checkUpdates">Check for updates</button>
+        <button id="btn-settings-install" hidden data-i18n="downloadInstall">Download and install</button>
       </div>
     </section>
   </div>

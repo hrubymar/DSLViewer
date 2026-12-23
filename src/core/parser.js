@@ -34,14 +34,25 @@ const ELEMENT_KEYWORDS = {
   softwaresysteminstance: 'Software System Instance',
 };
 
+const { evaluateExpression } = require('./workspace');
+const VIEW_KEYWORDS = new Set(['systemlandscape', 'systemcontext', 'container',
+  'component', 'deployment', 'dynamic', 'filtered', 'custom', 'image', 'model',
+  'styles', 'theme', 'themes', 'branding', 'terminology', 'properties',
+  'defaultview', 'configuration']);
+
 function tokenize(source, constants) {
   const tokens = [];
   let i = 0, line = 1;
   const push = (type, value) => tokens.push({ type, value, line });
   while (i < source.length) {
     const c = source[i];
+    // backslash at end of line: line continuation (same logical line)
+    if (c === '\\' && /^[ \t]*\r?\n/.test(source.slice(i + 1))) {
+      i += 1 + source.slice(i + 1).match(/^[ \t]*\r?\n/)[0].length;
+      continue;
+    }
     if (c === '\n') { line++; i++; continue; }
-    if (/\s/.test(c)) { i++; continue; }
+    if (/\s/.test(c) || c === ';') { i++; continue; }
     // comments: # ..., // ..., /* ... */
     if (c === '#' && source[i + 1] !== '[') {
       // a leading # is a comment unless it is a colour like #08427b in styles;
@@ -49,7 +60,7 @@ function tokenize(source, constants) {
       // checking the previous token.
       const prev = tokens[tokens.length - 1];
       const colourContext = prev && prev.type === 'ident' &&
-        /^(background|color|stroke|colour)$/i.test(prev.value);
+        /^(background|color|stroke|colour|strokewidth)$/i.test(prev.value);
       if (!colourContext) { while (i < source.length && source[i] !== '\n') i++; continue; }
     }
     if (/^https?:\/\//i.test(source.slice(i, i + 8))) {
@@ -65,6 +76,14 @@ function tokenize(source, constants) {
       line += (chunk.match(/\n/g) || []).length;
       i += chunk.length; continue;
     }
+    if (source.startsWith('"""', i)) {
+      const end = source.indexOf('"""', i + 3);
+      const raw = end === -1 ? source.slice(i + 3) : source.slice(i + 3, end);
+      line += (raw.match(/\n/g) || []).length;
+      push('string', substitute(dedentTextBlock(raw), constants));
+      i = end === -1 ? source.length : end + 3;
+      continue;
+    }
     if (c === '"') {
       let j = i + 1, val = '';
       while (j < source.length && source[j] !== '"') {
@@ -79,16 +98,30 @@ function tokenize(source, constants) {
     }
     if (source.startsWith('-/>', i)) { push('noarrow', '-/>'); i += 3; continue; }
     if (source.startsWith('->', i)) { push('arrow', '->'); i += 2; continue; }
+    if (source.startsWith('==', i) || source.startsWith('!=', i) ||
+        source.startsWith('&&', i) || source.startsWith('||', i)) {
+      push('op', source.slice(i, i + 2)); i += 2; continue;
+    }
+    if (source.startsWith('*?', i)) { push('ident', '*?'); i += 2; continue; }
     if ('{}()=*:,'.includes(c)) { push(c, c); i++; continue; }
-    if (c === '!' ) {
+    if (c === '!' && /[A-Za-z]/.test(source[i + 1] || '')) {
       let j = i + 1;
       while (j < source.length && /[A-Za-z]/.test(source[j])) j++;
       push('directive', source.slice(i, j).toLowerCase());
       i = j; continue;
     }
-    // bare word / number / colour / url-ish token
+    // bare word / number / colour / url-ish token; ${...} stays inside it
     let j = i;
-    while (j < source.length && !/[\s{}()=*:,"]/.test(source[j]) && !source.startsWith('->', j) && !source.startsWith('-/>', j)) j++;
+    while (j < source.length && !/[\s{}()=*:,;"]/.test(source[j]) &&
+           !source.startsWith('->', j) && !source.startsWith('-/>', j) &&
+           !source.startsWith('==', j) && !source.startsWith('!=', j) &&
+           !source.startsWith('&&', j) && !source.startsWith('||', j)) {
+      if (source.startsWith('${', j)) {
+        const close = source.indexOf('}', j + 2);
+        if (close !== -1) { j = close + 1; continue; }
+      }
+      j++;
+    }
     if (j === i) { i++; continue; }
     const raw = source.slice(i, j);
     push(/^-?\d+(\.\d+)?$/.test(raw) ? 'number' : 'ident', substitute(raw, constants));
@@ -98,10 +131,25 @@ function tokenize(source, constants) {
   return tokens;
 }
 
+function dedentTextBlock(raw) {
+  const lines = String(raw).replace(/\r\n/g, '\n').split('\n');
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const indents = lines.filter(l => l.trim()).map(l => l.match(/^[ \t]*/)[0].length);
+  const indent = indents.length ? Math.min(...indents) : 0;
+  return lines.map(l => l.slice(indent)).join('\n');
+}
+
 function substitute(text, constants) {
-  if (!constants || !text.includes('${')) return text;
-  return text.replace(/\$\{([A-Za-z0-9_.-]+)\}/g, (m, name) =>
-    Object.prototype.hasOwnProperty.call(constants, name) ? constants[name] : m);
+  if (!constants || !String(text).includes('${')) return text;
+  let out = String(text);
+  for (let pass = 0; pass < 10 && out.includes('${'); pass++) {
+    const next = out.replace(/\$\{([A-Za-z0-9_.-]+)\}/g, (m, name) =>
+      Object.prototype.hasOwnProperty.call(constants, name) ? constants[name] : m);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
 }
 
 /** Extract !const/!var before tokenizing so substitution works everywhere. */
@@ -121,28 +169,42 @@ class Parser {
     this.warnings = [];
     this.workspace = {
       name: 'Untitled workspace', description: '',
-      model: { elements: [], relationships: [], deploymentEnvironments: [], impliedRelationships: 'unless' },
+      model: { elements: [], relationships: [], deploymentEnvironments: [],
+        impliedRelationships: 'unless', properties: {} },
       views: [], styles: { elements: [], relationships: [] },
-      themes: [], branding: {}, configuration: {}, warnings: this.warnings,
+      themes: [], branding: {}, configuration: {}, terminology: {},
+      properties: {}, warnings: this.warnings,
     };
     this.byId = new Map();
+    this.byLowerId = new Map();
     this.archetypes = new Map();
     this.relationshipArchetypes = new Map();
     this.defaultArchetypes = new Map(); // element type -> archetype
     this.defaultRelationshipArchetype = null;
     this.parentStack = [];
-    this.environmentAliases = new Map();
-    this.nextNumericId = 1;
-    this.nextRelationshipId = 1;
+    this.environmentAliases = new Map(); // identifier (lower) -> env name
+    this.environmentIds = new Map(); // env name (lower) -> identifier
+    this.groupStack = [];
+    this.envStack = [];
+    this.nextId = 1; // globally unique across elements and relationships
     this.identifierScope = 'flat';
   }
+  get nextNumericId() { return this.nextId; }
+  set nextNumericId(v) { this.nextId = v; }
+  get nextRelationshipId() { return this.nextId; }
+  set nextRelationshipId(v) { this.nextId = v; }
+  allocId() { return this.nextId++; }
 
-  peek(offset = 0) { return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]; }
-  next() {
-    const t = this.tokens[Math.min(this.pos++, this.tokens.length - 1)];
+  peek(offset = 0) {
+    const t = this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)];
     if ((t.type === 'string' || t.type === 'ident') && t.value.includes('${')) {
       return { ...t, value: substitute(t.value, this.constants) };
     }
+    return t;
+  }
+  next() {
+    const t = this.peek();
+    this.pos = Math.min(this.pos + 1, this.tokens.length - 1);
     return t;
   }
   atEof() { return this.peek().type === 'eof'; }
@@ -179,6 +241,64 @@ class Parser {
     if (this.peek().type === '{') this.skipBlock();
   }
 
+  /** One include/exclude/!elements expression item from the token stream. */
+  readExpressionItem(line) {
+    const t = this.peek();
+    if (t.line !== line || t.type === '}' || t.type === '{' || t.type === 'eof') return null;
+    if (t.type === 'string') return this.next().value;
+    if (t.type === 'arrow') {
+      this.next();
+      const target = this.peek().line === line ? this.next().value : '';
+      let item = `->${target}`;
+      if (this.peek().type === 'arrow' && this.peek().line === line) {
+        this.next(); item += '->';
+      }
+      return item;
+    }
+    if (t.type === 'ident' || t.type === '*' || t.type === 'number') {
+      const value = this.next().value;
+      if (this.peek().type === 'op' && this.peek().line === line &&
+          (this.peek().value === '==' || this.peek().value === '!=')) {
+        const op = this.next().value;
+        let rhs = this.peek().line === line ? String(this.next().value) : '';
+        while (this.peek().type === ',' && this.peek().line === line) {
+          this.next();
+          rhs += ',' + (this.peek().line === line ? String(this.next().value) : '');
+        }
+        return `${value}${op}${rhs}`;
+      }
+      if (this.peek().type === 'arrow' && this.peek().line === line) {
+        this.next();
+        const dest = this.peek();
+        if (dest.line === line && ['ident', 'string', '*', 'number'].includes(dest.type)) {
+          return `${value}->${this.next().value}`;
+        }
+        return `${value}->`;
+      }
+      return value;
+    }
+    this.next();
+    return null;
+  }
+  readIncludeItems(line, stopWords = []) {
+    const items = [];
+    while (!this.atEof() && this.peek().line === line && this.peek().type !== '}' &&
+           this.peek().type !== '{') {
+      if (this.peek().type === 'ident' &&
+          stopWords.includes(this.peek().value.toLowerCase())) break;
+      let item = this.readExpressionItem(line);
+      if (item === null) continue;
+      while (this.peek().type === 'op' && this.peek().line === line &&
+             (this.peek().value === '&&' || this.peek().value === '||')) {
+        const op = this.next().value;
+        const rhs = this.readExpressionItem(line);
+        if (rhs !== null) item += ` ${op} ${rhs}`;
+      }
+      items.push(item);
+    }
+    return items;
+  }
+
   parse() {
     while (!this.atEof()) {
       const t = this.peek();
@@ -190,7 +310,17 @@ class Parser {
       this.next();
     }
     this.resolveReferences();
+    this.replicateDeploymentRelationships();
     this.applyImpliedRelationships();
+    this.resolveDynamicViews();
+    this.validateModel();
+    // carried for workspace extends / DSL round-trip
+    this.workspace.archetypes = [...this.archetypes.values()];
+    this.workspace.relationshipArchetypes = [...this.relationshipArchetypes.values()];
+    this.workspace.defaultArchetypes = [...this.defaultArchetypes.values()];
+    this.workspace.defaultRelationshipArchetype = this.defaultRelationshipArchetype;
+    this.workspace.constants = { ...this.constants };
+    this.workspace.identifierScope = this.identifierScope;
     return this.workspace;
   }
 
@@ -235,8 +365,7 @@ class Parser {
     }
     if (d.value === '!impliedrelationships') {
       const v = this.peek().line === d.line ? this.next().value : '';
-      this.workspace.model.impliedRelationships =
-        /strategy/i.test(String(v)) ? 'true' : String(v).toLowerCase();
+      this.workspace.model.impliedRelationships = normalizeImpliedMode(v);
       return;
     }
     if (d.value === '!docs' || d.value === '!decisions' || d.value === '!adrs') {
@@ -315,7 +444,12 @@ class Parser {
       if (!element && this.environmentAliases.has(String(ref).toLowerCase())) {
         if (this.peek().type === '{') {
           this.next();
-          this.parseModelBody(null, this.environmentAliases.get(String(ref).toLowerCase()), null);
+          this.envStack.push({
+            name: this.environmentAliases.get(String(ref).toLowerCase()), id: ref,
+          });
+          try {
+            this.parseModelBody(null, this.environmentAliases.get(String(ref).toLowerCase()), null);
+          } finally { this.envStack.pop(); }
           this.expect('}');
         }
         return;
@@ -339,11 +473,12 @@ class Parser {
     if (this.peek().type === '{') this.skipBlock();
   }
 
-  /** !elements <expression> { tags ...; a -> this ...; this -> b ... } */
+  /** !elements <expression> { tags/description/...; a -> this ... } */
   parseBulkElements(directive) {
-    const exprTok = this.next();
-    const expr = String(exprTok.value || '');
-    const actions = { tags: [], relationships: [] };
+    const items = this.readIncludeItems(directive.line);
+    const expr = items.join(' && ');
+    const parent = this.parentStack[this.parentStack.length - 1] || null;
+    const actions = { tags: [], relationships: [], properties: {}, perspectives: [] };
     if (this.peek().type === '{') {
       this.next();
       while (!this.atEof() && this.peek().type !== '}') {
@@ -351,36 +486,88 @@ class Parser {
         if (this.isIdent('tags') || this.isIdent('tag')) {
           this.next(); actions.tags.push(...this.readStrings(8).flatMap(splitTags)); continue;
         }
-        if (t.type === 'arrow') {
-          this.next(); const dest = this.next().value;
-          const [description, technology] = this.readStrings(2);
-          actions.relationships.push({ sourceId: 'this', destinationId: dest, description, technology });
-          if (this.peek().type === '{') this.skipBlock();
+        if (this.isIdent('description')) { this.next(); actions.description = this.readStrings(1)[0] || ''; continue; }
+        if (this.isIdent('technology')) { this.next(); actions.technology = this.readStrings(1)[0] || ''; continue; }
+        if (this.isIdent('url')) {
+          this.next();
+          actions.url = this.readStrings(1)[0] ||
+            (this.peek().line === t.line ? this.next().value : '');
           continue;
         }
-        if (t.type === 'ident' && this.peek(1).type === 'arrow') {
-          const source = this.next().value; this.next();
+        if (this.isIdent('metadata')) { this.next(); actions.metadata = this.readStrings(1)[0] || ''; continue; }
+        if (this.isIdent('properties')) { this.next(); Object.assign(actions.properties, this.parseProperties()); continue; }
+        if (this.isIdent('perspectives')) {
+          this.next();
+          if (this.peek().type === '{') {
+            this.next();
+            while (!this.atEof() && this.peek().type !== '}') {
+              const name = this.next().value;
+              const [desc, value] = this.readStrings(2);
+              actions.perspectives.push({ name, description: desc || '', value: value || '' });
+            }
+            this.expect('}');
+          }
+          continue;
+        }
+        // relationships: -> this, this -> b, a -> this, with optional archetype
+        let source = null, archetypeName = null;
+        if (t.type === 'arrow') { source = 'this'; }
+        else if (t.type === 'ident' && /^--/.test(t.value) && this.peek(1).type === 'arrow') {
+          archetypeName = this.next().value.replace(/^--/, '').toLowerCase(); source = 'this';
+        } else if (t.type === 'ident' && this.peek(1).type === 'arrow') {
+          source = this.next().value;
+        } else if (t.type === 'ident' && this.peek(1).type === 'ident' &&
+                   /^--/.test(this.peek(1).value) && this.peek(2).type === 'arrow') {
+          source = this.next().value;
+          archetypeName = this.next().value.replace(/^--/, '').toLowerCase();
+        }
+        if (source !== null) {
+          this.expect('arrow');
           const dest = this.next().value;
-          const [description, technology] = this.readStrings(2);
-          actions.relationships.push({ sourceId: source, destinationId: dest, description, technology });
-          if (this.peek().type === '{') this.skipBlock();
+          const [description, technology, tags] = this.readStrings(3);
+          const rel = { sourceId: source, destinationId: dest, description, technology,
+            tags: splitTags(tags), archetypeName };
+          if (this.peek().type === '{') {
+            this.next();
+            while (!this.atEof() && this.peek().type !== '}') {
+              const bt = this.peek();
+              if (this.isIdent('tags')) { this.next(); rel.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
+              if (this.isIdent('description')) { this.next(); rel.description = this.readStrings(1)[0] || ''; continue; }
+              if (this.isIdent('technology')) { this.next(); rel.technology = this.readStrings(1)[0] || ''; continue; }
+              if (this.isIdent('url')) { this.next(); rel.url = this.readStrings(1)[0] || ''; continue; }
+              if (this.isIdent('properties')) { this.next(); rel.properties = this.parseProperties(); continue; }
+              this.next(); this.skipStatement(bt.line);
+            }
+            this.expect('}');
+          }
+          actions.relationships.push(rel);
           continue;
         }
         this.next(); this.skipStatement(t.line);
       }
       this.expect('}');
     }
-    const matched = this.workspace.model.elements.filter(e => matchesExpression(e, expr, this.byId));
+    const evaluated = evaluateExpression(this.workspace, expr, {
+      resolveId: (ref) => this.resolveReference(ref, parent),
+    });
+    const matched = this.workspace.model.elements.filter(e => evaluated.elements.has(e.id));
     if (!matched.length) this.warn(directive.line, `!elements ${expr} neodpovídá žádnému prvku`);
     for (const e of matched) {
       e.tags = [...new Set([...e.tags, ...actions.tags])];
+      if (actions.description !== undefined) e.description = actions.description;
+      if (actions.technology !== undefined) e.technology = actions.technology;
+      if (actions.url !== undefined) e.url = actions.url;
+      if (actions.metadata !== undefined) e.metadata = actions.metadata;
+      Object.assign(e.properties, actions.properties);
+      e.perspectives.push(...actions.perspectives);
       for (const r of actions.relationships) {
-        this.workspace.model.relationships.push({
-          id: String(this.nextRelationshipId++),
+        this.addRelationship({
           sourceId: r.sourceId === 'this' ? e.id : r.sourceId,
           destinationId: r.destinationId === 'this' ? e.id : r.destinationId,
           description: r.description || '', technology: r.technology || '',
-          tags: ['Relationship'], line: directive.line,
+          tags: ['Relationship', ...r.tags], url: r.url, properties: r.properties,
+          archetypeName: r.archetypeName, line: directive.line,
+          contextId: parent ? parent.id : null,
         });
       }
     }
@@ -405,6 +592,9 @@ class Parser {
 
   parseWorkspace() {
     this.next(); // workspace
+    const [preName, preDescription] = this.readStrings(2);
+    if (preName) this.workspace.name = preName;
+    if (preDescription) this.workspace.description = preDescription;
     if (this.isIdent('extends')) {
       this.next();
       const src = this.next();
@@ -482,32 +672,115 @@ class Parser {
   }
 
   registerElement(element) {
-    if (this.byId.has(element.id)) {
-      // e.g. anonymous softwareSystem "A" { a = container "A" }:
-      // keep both addressable instead of creating a parent cycle
+    if (this.byLowerId.has(element.id.toLowerCase())) {
       const base = element.id;
       let n = 2;
-      while (this.byId.has(element.id)) element.id = `${base}_${n++}`;
+      while (this.byLowerId.has(element.id.toLowerCase())) element.id = `${base}_${n++}`;
       this.warn(element.line, `Duplicitní identifikátor '${base}', použito '${element.id}'`);
     }
     this.byId.set(element.id, element);
+    this.byLowerId.set(element.id.toLowerCase(), element);
     this.workspace.model.elements.push(element);
     return element;
   }
 
-  scopedId(identifier, parent) {
-    if (identifier && parent && this.identifierScope === 'hierarchical' &&
+  scopedId(identifier, parent, envId) {
+    if (identifier && this.identifierScope === 'hierarchical' &&
         !identifier.includes('.')) {
-      return `${parent.id}.${identifier}`;
+      const prefix = parent ? parent.id : envId;
+      if (prefix) return `${prefix}.${identifier}`;
     }
     return identifier;
   }
 
-  autoId(name) {
+  autoId(name, parent, envId) {
     let base = (name || 'element').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'element';
+    if (this.identifierScope === 'hierarchical') {
+      const prefix = parent ? parent.id : envId;
+      if (prefix) base = `${prefix}.${base}`;
+    }
     let id = base, n = 2;
-    while (this.byId.has(id)) id = `${base}_${n++}`;
+    while (this.byLowerId.has(id.toLowerCase())) id = `${base}_${n++}`;
     return id;
+  }
+
+  /** Resolve an element archetype chain (springBoot = application = container). */
+  resolveArchetype(name, seen = new Set()) {
+    if (!name || seen.has(name)) return null;
+    seen.add(name);
+    const arch = this.archetypes.get(name);
+    if (!arch) return null;
+    const baseArch = arch.base && !ELEMENT_KEYWORDS[arch.base] && arch.base !== 'group'
+      ? this.resolveArchetype(arch.base, seen) : null;
+    const merged = {
+      name: arch.name,
+      base: baseArch ? baseArch.base : arch.base,
+      tags: [...new Set([...(baseArch ? baseArch.tags : []), ...arch.tags])],
+      technology: arch.technology || (baseArch ? baseArch.technology : ''),
+      description: arch.description || (baseArch ? baseArch.description : ''),
+      metadata: arch.metadata || (baseArch ? baseArch.metadata : ''),
+      properties: { ...(baseArch ? baseArch.properties : {}), ...arch.properties },
+      perspectives: [...(baseArch ? baseArch.perspectives : []), ...(arch.perspectives || [])],
+      relationships: [...(baseArch ? baseArch.relationships || [] : []),
+        ...(arch.relationships || [])],
+    };
+    return merged;
+  }
+
+  resolveRelationshipArchetype(name, seen = new Set()) {
+    if (!name || seen.has(name)) return null;
+    seen.add(name);
+    const arch = this.relationshipArchetypes.get(name);
+    if (!arch) return null;
+    const baseArch = arch.base ? this.resolveRelationshipArchetype(arch.base, seen) : null;
+    return {
+      name: arch.name,
+      base: arch.base || null,
+      interactionStyle: arch.interactionStyle || (baseArch ? baseArch.interactionStyle : null),
+      tags: [...new Set([...(baseArch ? baseArch.tags : []), ...arch.tags])],
+      technology: arch.technology || (baseArch ? baseArch.technology : ''),
+      description: arch.description || (baseArch ? baseArch.description : ''),
+      url: arch.url || (baseArch ? baseArch.url : ''),
+      properties: { ...(baseArch ? baseArch.properties : {}), ...(arch.properties || {}) },
+      perspectives: [...(baseArch ? baseArch.perspectives : []), ...(arch.perspectives || [])],
+    };
+  }
+
+  addRelationship(rel) {
+    const arch = rel.archetypeName
+      ? this.resolveRelationshipArchetype(rel.archetypeName) : null;
+    const def = this.defaultRelationshipArchetype;
+    const explicit = {
+      description: rel.description, technology: rel.technology, url: rel.url,
+    };
+    const applyArch = (a) => {
+      if (!a) return;
+      // specific archetype overrides the default; explicit values win
+      if (!explicit.description && a.description) rel.description = a.description;
+      if (!explicit.technology && a.technology) rel.technology = a.technology;
+      if (!explicit.url && a.url) rel.url = a.url;
+      if (a.interactionStyle) rel.interactionStyle = a.interactionStyle;
+      rel.tags = [...new Set([...(rel.tags || ['Relationship']), ...(a.tags || [])])];
+      rel.properties = { ...(a.properties || {}), ...(rel.properties || {}) };
+      rel.perspectives = [...(a.perspectives || []), ...(rel.perspectives || [])];
+    };
+    applyArch(def);
+    applyArch(arch);
+    if (rel.archetypeName && !arch &&
+        /^(sync|async|synchronous|asynchronous)$/i.test(rel.archetypeName)) {
+      rel.interactionStyle = /^async/i.test(rel.archetypeName) ? 'Asynchronous' : 'Synchronous';
+    }
+    delete rel.archetypeName;
+    rel.id = String(this.allocId());
+    rel.description = rel.description || '';
+    rel.technology = rel.technology || '';
+    rel.tags = [...new Set(rel.tags && rel.tags.length ? rel.tags : ['Relationship'])];
+    if (!rel.tags.includes('Relationship')) rel.tags.unshift('Relationship');
+    rel.properties = rel.properties || {};
+    rel.perspectives = rel.perspectives || [];
+    rel.impliedMode = this.workspace.model.impliedRelationships;
+    this.workspace.model.relationships.push(rel);
+    return rel;
   }
 
   /**
@@ -528,12 +801,12 @@ class Parser {
       const t = this.peek();
       if (t.type === 'directive') { this.parseDirective('model'); continue; }
       if (this.isIdent('archetypes')) { this.next(); this.parseArchetypes(); continue; }
-      if (this.isIdent('group')) { this.parseGroup(parent, env); continue; }
+      if (this.isIdent('group')) { this.parseGroup(parent, env, group); continue; }
       if (this.isIdent('deploymentenvironment')) { this.parseDeploymentEnvironment(); continue; }
       if (this.isIdent('impliedrelationships')) {
         const kw = this.next();
         const v = this.peek().line === kw.line ? this.next().value : '';
-        this.workspace.model.impliedRelationships = String(v).toLowerCase();
+        this.workspace.model.impliedRelationships = normalizeImpliedMode(v);
         continue;
       }
       if (this.isIdent('enterprise')) { // legacy
@@ -543,20 +816,35 @@ class Parser {
         continue;
       }
       // relationship starting with arrow (inside an element block)
-      if (t.type === 'arrow' && parent) { this.parseRelationship(parent.id, parent); continue; }
+      if (t.type === 'arrow' && parent) { this.parseRelationship(parent.id, parent, null, env); continue; }
       // relationship archetype: --https-> target
       if (t.type === 'ident' && /^--/.test(t.value) && this.peek(1).type === 'arrow' && parent) {
         const archName = this.next().value.replace(/^--/, '').toLowerCase();
-        this.parseRelationship(parent.id, parent, archName); continue;
+        this.parseRelationship(parent.id, parent, archName, env); continue;
       }
       if (this.isIdent('properties') && !parent) {
-        this.next(); this.workspace.properties = this.parseProperties(); continue;
+        this.next();
+        const props = this.parseProperties();
+        Object.assign(this.workspace.model.properties, props);
+        continue;
       }
       if (this.isIdent('deploymentgroup')) {
-        // deploymentGroup <id> inside a deployment node: assign group to parent
-        this.next();
-        const gid = this.peek().type === 'ident' ? this.next().value : null;
-        if (parent && gid) parent.deploymentGroup = gid;
+        // deploymentGroup <id>[,<id>] inside a deployment node: inherited
+        // by instances created inside it
+        const kw = this.next();
+        const gids = [];
+        while (this.peek().line === kw.line &&
+               (this.peek().type === 'ident' || this.peek().type === 'string' ||
+                this.peek().type === ',')) {
+          const tok = this.next();
+          if (tok.type === 'ident' || tok.type === 'string') {
+            gids.push(...splitTags(tok.value));
+          }
+        }
+        if (parent && gids.length) {
+          parent.deploymentGroups = [...new Set([...(parent.deploymentGroups || []), ...gids])];
+          parent.deploymentGroup = parent.deploymentGroups[0];
+        }
         if (this.peek().type === '{') { this.next(); this.parseModelBody(parent, env, group); this.expect('}'); }
         continue;
       }
@@ -567,7 +855,7 @@ class Parser {
         if (this.peek(1).type === 'ident' && /^--/.test(this.peek(1).value) && this.peek(2).type === 'arrow') {
           const source = this.next().value;
           const archName = this.next().value.replace(/^--/, '').toLowerCase();
-          this.parseRelationship(source, parent, archName); continue;
+          this.parseRelationship(source, parent, archName, env); continue;
         }
         // id -/> id { ... }  (no-relationship: parse the inner relationships)
         if (this.peek(1).type === 'noarrow') {
@@ -577,8 +865,17 @@ class Parser {
           }
           continue;
         }
-        // id -> id ...
-        if (this.peek(1).type === 'arrow') { this.parseRelationship(null, parent); continue; }
+        // id -> id ... (also id--archetype-> id without spaces)
+        if (this.peek(1).type === 'arrow') {
+          const m = t.value.match(/^(.+?)--([A-Za-z][\w-]*)$/);
+          if (m && !t.value.startsWith('--')) {
+            this.next();
+            this.parseRelationship(m[1], parent, m[2].toLowerCase(), env);
+          } else {
+            this.parseRelationship(null, parent, null, env);
+          }
+          continue;
+        }
         // id = keyword/archetype ...
         if (this.peek(1).type === '=') { this.parseAssignment(parent, env, group); continue; }
         // bare keyword element without identifier
@@ -599,73 +896,101 @@ class Parser {
     }
   }
 
-  parseGroup(parent, env) {
+  currentEnvId() {
+    const top = this.envStack[this.envStack.length - 1];
+    return top ? top.id : null;
+  }
+  groupSeparator() {
+    return this.workspace.model.properties['structurizr.groupSeparator'] || '/';
+  }
+
+  parseGroup(parent, env, group, identifier) {
     this.next(); // group
     let name = '';
     if (this.peek().type === 'string' || this.peek().type === 'ident') name = this.next().value;
-    // optional second string = description (newer DSL)
-    if (this.peek().type === 'string') this.next();
-    this.parseModelBlock(parent, env, name);
+    let description = '';
+    if (this.peek().type === 'string') description = this.next().value;
+    const path = group ? group + this.groupSeparator() + name : name;
+    if (identifier) {
+      const el = {
+        id: this.scopedId(identifier, parent, this.currentEnvId()),
+        numericId: this.allocId(), type: 'Group', name: path, groupName: name,
+        description, technology: '', tags: ['Element', 'Group'],
+        parentId: parent ? parent.id : null, group: path,
+        environment: env, instanceOf: null, url: '', properties: {},
+        perspectives: [], line: this.peek().line,
+      };
+      this.registerElement(el);
+    }
+    this.parseModelBlock(parent, env, path);
   }
 
   parseDeploymentEnvironment(identifier) {
     this.next();
     const [name] = this.readStrings(1);
     const envName = name || identifier || 'Default';
+    const envId = identifier ||
+      envName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     if (identifier) this.environmentAliases.set(identifier.toLowerCase(), envName);
+    this.environmentAliases.set(envId.toLowerCase(), envName);
+    this.environmentIds.set(envName.toLowerCase(), envId);
     if (!this.workspace.model.deploymentEnvironments.includes(envName)) {
       this.workspace.model.deploymentEnvironments.push(envName);
     }
-    this.parseModelBlock(null, envName, null);
+    this.envStack.push({ name: envName, id: envId });
+    try {
+      this.parseModelBlock(null, envName, null);
+    } finally {
+      this.envStack.pop();
+    }
   }
 
   parseArchetypes() {
     if (this.peek().type !== '{') return;
     this.next();
+    const blank = (name, base) => ({
+      name, base: base || '', tags: [], technology: '', description: '',
+      metadata: '', url: '', properties: {}, perspectives: [], relationships: [],
+    });
     while (!this.atEof() && this.peek().type !== '}') {
       // default relationship archetype: -> { ... }
       if (this.peek().type === 'arrow') {
         this.next();
-        this.defaultRelationshipArchetype = this.parseArchetypeBody(
-          { name: '->', tags: [], technology: '', description: '', properties: {}, perspectives: [] });
+        this.defaultRelationshipArchetype = this.parseArchetypeBody(blank('->'));
         continue;
       }
       const nameTok = this.next();
       if (nameTok.type !== 'ident') continue;
       // default element archetype: softwareSystem { ... }
       if (ELEMENT_KEYWORDS[nameTok.value.toLowerCase()] && this.peek().type === '{') {
-        const arch = this.parseArchetypeBody({
-          name: nameTok.value.toLowerCase(), base: nameTok.value.toLowerCase(),
-          tags: [], technology: '', description: '', properties: {}, perspectives: [],
-        });
+        const arch = this.parseArchetypeBody(
+          blank(nameTok.value.toLowerCase(), nameTok.value.toLowerCase()));
         this.defaultArchetypes.set(ELEMENT_KEYWORDS[nameTok.value.toLowerCase()], arch);
         continue;
       }
       if (this.peek().type === '=') this.next();
-      if (this.peek().type === 'arrow') {
-        this.next();
-        const relArch = { name: nameTok.value.toLowerCase(), technology: '', tags: [], description: '' };
-        if (this.peek().type === '{') {
-          this.next();
-          while (!this.atEof() && this.peek().type !== '}') {
-            const t = this.peek();
-            if (this.isIdent('technology')) { this.next(); relArch.technology = this.readStrings(1)[0] || ''; continue; }
-            if (this.isIdent('description')) { this.next(); relArch.description = this.readStrings(1)[0] || ''; continue; }
-            if (this.isIdent('tags') || this.isIdent('tag')) { this.next(); relArch.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
-            this.next(); this.skipStatement(t.line);
-          }
-          this.expect('}');
+      // relationship archetype: name = -> {} | name = --base-> {} | name = --sync-> {}
+      if (this.peek().type === 'arrow' ||
+          (this.peek().type === 'ident' && /^--/.test(this.peek().value) &&
+           this.peek(1).type === 'arrow')) {
+        let base = null, interactionStyle = null;
+        if (this.peek().type === 'ident') {
+          const baseName = this.next().value.replace(/^--/, '').toLowerCase();
+          if (/^(sync|synchronous)$/.test(baseName)) interactionStyle = 'Synchronous';
+          else if (/^(async|asynchronous)$/.test(baseName)) interactionStyle = 'Asynchronous';
+          else base = baseName;
         }
+        this.expect('arrow');
+        const relArch = blank(nameTok.value.toLowerCase(), base || '');
+        relArch.base = base;
+        relArch.interactionStyle = interactionStyle;
+        this.parseArchetypeBody(relArch);
         this.relationshipArchetypes.set(relArch.name, relArch);
         continue;
       }
       const baseTok = this.next();
-      const archetype = {
-        name: nameTok.value.toLowerCase(),
-        base: (baseTok.value || '').toLowerCase(),
-        tags: [], technology: '', description: '', properties: {},
-      };
-      archetype.perspectives = [];
+      const archetype = blank(nameTok.value.toLowerCase(),
+        (baseTok.value || '').toLowerCase());
       this.parseArchetypeBody(archetype);
       this.archetypes.set(archetype.name, archetype);
     }
@@ -673,6 +998,10 @@ class Parser {
   }
 
   parseArchetypeBody(archetype) {
+    archetype.tags = archetype.tags || [];
+    archetype.properties = archetype.properties || {};
+    archetype.perspectives = archetype.perspectives || [];
+    archetype.relationships = archetype.relationships || [];
     if (this.peek().type !== '{') return archetype;
     this.next();
     while (!this.atEof() && this.peek().type !== '}') {
@@ -680,6 +1009,13 @@ class Parser {
       if (this.isIdent('tags') || this.isIdent('tag')) { this.next(); archetype.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
       if (this.isIdent('technology')) { this.next(); archetype.technology = this.readStrings(1)[0] || ''; continue; }
       if (this.isIdent('description')) { this.next(); archetype.description = this.readStrings(1)[0] || ''; continue; }
+      if (this.isIdent('metadata')) { this.next(); archetype.metadata = this.readStrings(1)[0] || ''; continue; }
+      if (this.isIdent('url')) {
+        this.next();
+        archetype.url = this.readStrings(1)[0] ||
+          (this.peek().line === t.line ? this.next().value : '');
+        continue;
+      }
       if (this.isIdent('properties')) { this.next(); Object.assign(archetype.properties, this.parseProperties()); continue; }
       if (this.isIdent('perspectives')) {
         this.next();
@@ -694,7 +1030,21 @@ class Parser {
         }
         continue;
       }
-      if (t.type === 'arrow') { this.warn(t.line, 'Implicitní vztah v archetypu zatím není podporován'); this.skipLine(t.line); continue; }
+      // implicit relationship: -> dest "..." | --arch-> dest "..."
+      if (t.type === 'arrow' ||
+          (t.type === 'ident' && /^--/.test(t.value) && this.peek(1).type === 'arrow')) {
+        let archetypeName = null;
+        if (t.type === 'ident') archetypeName = this.next().value.replace(/^--/, '').toLowerCase();
+        this.expect('arrow');
+        const destinationId = this.next().value;
+        const [description, technology, tags] = this.readStrings(3);
+        archetype.relationships.push({
+          destinationId, description: description || '', technology: technology || '',
+          tags: splitTags(tags), archetypeName, line: t.line,
+        });
+        if (this.peek().type === '{') this.skipBlock();
+        continue;
+      }
       this.next(); this.skipStatement(t.line);
     }
     this.expect('}');
@@ -706,9 +1056,18 @@ class Parser {
     this.expect('=');
     const rhs = this.peek();
     // relationship assignment: rel = a -> b "..."
-    if (rhs.type === 'ident' && this.peek(1).type === 'arrow') {
-      const rel = this.parseRelationship(null, parent);
-      if (rel) rel.id = idTok.value;
+    if (rhs.type === 'ident' && (this.peek(1).type === 'arrow' ||
+        (this.peek(1).type === 'ident' && /^--/.test(this.peek(1).value) &&
+         this.peek(2).type === 'arrow'))) {
+      let rel;
+      if (this.peek(1).type === 'arrow') {
+        rel = this.parseRelationship(null, parent, null, env);
+      } else {
+        const source = this.next().value;
+        const archName = this.next().value.replace(/^--/, '').toLowerCase();
+        rel = this.parseRelationship(source, parent, archName, env);
+      }
+      if (rel) rel.identifier = idTok.value;
       return;
     }
     if (this.isIdent('deploymentenvironment')) {
@@ -718,7 +1077,7 @@ class Parser {
       this.next();
       const [name] = this.readStrings(1);
       const el = {
-        id: env ? `${env}.${idTok.value}` : idTok.value, numericId: this.nextNumericId++,
+        id: this.scopedId(idTok.value, null, this.currentEnvId()), numericId: this.allocId(),
         type: 'Deployment Group', name: name || idTok.value, description: '',
         technology: '', tags: ['Element', 'Deployment Group'],
         parentId: null, group: null, environment: env, instanceOf: null,
@@ -728,48 +1087,55 @@ class Parser {
       if (this.peek().type === '{') { this.next(); this.parseModelBody(parent, env, group); this.expect('}'); }
       return;
     }
-    if (this.isIdent('group')) { this.parseGroup(parent, env); return; }
+    if (this.isIdent('group')) { this.parseGroup(parent, env, group, idTok.value); return; }
     this.parseElement(idTok.value, parent, env, group);
   }
 
   parseElement(identifier, parent, env, group) {
     const kwTok = this.next();
     const kw = kwTok.value.toLowerCase();
-    const archetype = this.archetypes.get(kw);
+    const archetype = this.resolveArchetype(kw);
+    const envId = this.currentEnvId();
     if (archetype && archetype.base === 'group') {
-      const [groupName] = this.readStrings(1);
+      const [groupName, description] = this.readStrings(2);
+      const path = group ? group + this.groupSeparator() + (groupName || '') : (groupName || '');
       const el = {
-        id: this.scopedId(identifier, parent) || this.autoId(groupName),
-        numericId: this.nextNumericId++, type: 'Group', name: groupName || identifier || 'Group',
-        description: '', technology: '', tags: ['Element', 'Group'],
-        parentId: parent ? parent.id : null, group: groupName || null,
-        environment: env, instanceOf: null, url: '', properties: {}, perspectives: [], line: kwTok.line,
+        id: this.scopedId(identifier, parent, envId) || this.autoId(groupName, parent, envId),
+        numericId: this.allocId(), type: 'Group', name: path || identifier || 'Group',
+        groupName: groupName || '', description: description || archetype.description || '',
+        technology: '', tags: ['Element', 'Group', ...archetype.tags],
+        parentId: parent ? parent.id : null, group: path || null,
+        environment: env, instanceOf: null, url: archetype.url || '',
+        properties: { ...archetype.properties },
+        perspectives: [...archetype.perspectives], line: kwTok.line,
       };
       this.registerElement(el);
       if (this.peek().type === '{') {
         this.next();
-        this.parseModelBody(parent, env, groupName || group);
+        this.parseModelBody(parent, env, path || group);
         this.expect('}');
       }
       return el;
     }
     if (kw === 'instanceof') {
       const targetId = this.peek().type === 'ident' ? this.next().value : null;
-      const target = targetId ? this.byId.get(targetId) : null;
+      const target = targetId ? this.resolveReference(targetId, parent) : null;
       const instanceType = target && target.type === 'Software System'
         ? 'Software System Instance' : 'Container Instance';
       const el = {
-        id: this.scopedId(identifier, parent) || this.autoId(target ? target.name : 'instance'),
-        numericId: this.nextNumericId++, type: instanceType,
+        id: this.scopedId(identifier, parent, envId) ||
+          this.autoId(target ? target.name : 'instance', parent, envId),
+        numericId: this.allocId(), type: instanceType,
         name: target ? target.name : (targetId || 'Instance'),
         description: '', technology: '', tags: ['Element', instanceType],
         parentId: parent ? parent.id : null, group: group || null,
         environment: env || (parent ? parent.environment : null),
         instanceOf: targetId, url: '', properties: {}, perspectives: [], line: kwTok.line,
       };
+      this.inheritDeploymentGroups(el, parent);
       this.registerElement(el);
       if (this.peek().type === '{') {
-        this.next(); this.parseModelBody(el, el.environment, el.group); this.expect('}');
+        this.next(); this.parseModelBody(el, el.environment, null); this.expect('}');
       }
       return el;
     }
@@ -782,72 +1148,130 @@ class Parser {
     const isInstance = type.endsWith('Instance');
     let instanceOf = null;
     if (isInstance && this.peek().type === 'ident') instanceOf = this.next().value;
-    let deploymentGroup = null;
-    if (isInstance && this.peek().type === 'ident' && this.peek().line === kwTok.line) {
-      deploymentGroup = this.next().value;
+    const deploymentGroups = [];
+    if (isInstance) {
+      while (this.peek().line === kwTok.line &&
+             (this.peek().type === 'ident' || this.peek().type === ',')) {
+        const tok = this.next();
+        if (tok.type === 'ident') deploymentGroups.push(tok.value);
+      }
     }
     const args = this.readStrings(6);
     const trailingTags = [];
-    while (this.peek().type === 'ident' && this.peek().line === kwTok.line &&
-           this.peek(1).type !== 'arrow' && this.peek(1).type !== '=') {
-      trailingTags.push(this.next().value);
+    if (!isInstance) {
+      while (this.peek().type === 'ident' && this.peek().line === kwTok.line &&
+             this.peek(1).type !== 'arrow' && this.peek(1).type !== '=') {
+        trailingTags.push(this.next().value);
+      }
     }
     let instances = null;
-    if (this.peek().type === 'number') instances = Number(this.next().value);
-
+    if (this.peek().type === 'number' && this.peek().line === kwTok.line) {
+      instances = Number(this.next().value);
+    }
+    const target = instanceOf ? this.resolveReference(instanceOf, parent) : null;
     const element = {
-      id: this.scopedId(identifier, parent) || this.autoId(args[0] || instanceOf || type),
-      numericId: this.nextNumericId++,
+      id: this.scopedId(identifier, parent, envId) ||
+        this.autoId(args[0] || (target ? target.name : instanceOf) || type, parent, envId),
+      numericId: this.allocId(),
       type,
-      name: args[0] || (instanceOf ? (this.byId.get(instanceOf)?.name || instanceOf) : type),
+      name: isInstance ? (target ? target.name : (instanceOf || type))
+        : (args[0] || type),
       description: '', technology: '', tags: ['Element'],
       parentId: parent ? parent.id : null,
-      group: group || (parent ? parent.group : null),
+      group: group || null,
       environment: env || (parent ? parent.environment : null),
       instanceOf, url: '', properties: {}, perspectives: [],
       line: kwTok.line,
     };
-    if (type === 'Person') { element.description = args[1] || ''; element.tags.push('Person', ...splitTags(args[2])); }
-    else if (type === 'Software System') { element.description = args[1] || ''; element.tags.push('Software System', ...splitTags(args[2])); }
-    else if (type === 'Container' || type === 'Component' || type === 'Custom Element') {
+    if (type === 'Person' || type === 'Software System') {
+      element.description = args[1] || '';
+      element.tags.push(type, ...splitTags(args[2]));
+    } else if (type === 'Custom Element') {
+      // element <name> [metadata] [description] [tags]
+      element.metadata = args[1] || '';
+      element.technology = element.metadata;
+      element.description = args[2] || '';
+      element.tags.push(type, ...splitTags(args[3]));
+    } else if (type === 'Container' || type === 'Component' ||
+               type === 'Deployment Node' || type === 'Infrastructure Node') {
       element.description = args[1] || ''; element.technology = args[2] || '';
       element.tags.push(type, ...splitTags(args[3]));
-    } else if (type === 'Deployment Node' || type === 'Infrastructure Node') {
-      element.description = args[1] || ''; element.technology = args[2] || '';
-      element.tags.push(type, ...splitTags(args[3]));
-      if (instances !== null) element.instances = instances;
-      else if (args[4] !== undefined && /^\d+$/.test(args[4])) element.instances = Number(args[4]);
+      if (type === 'Deployment Node') {
+        if (instances !== null) element.instances = instances;
+        else if (args[4] !== undefined && args[4] !== '') {
+          element.instances = /^\d+$/.test(args[4]) ? Number(args[4]) : args[4];
+        }
+      }
     } else if (isInstance) {
-      element.tags.push(type, ...splitTags(args[0]));
-      if (args[0]) element.name = this.byId.get(instanceOf)?.name || element.name;
+      if (args.length >= 2 && !deploymentGroups.length) {
+        deploymentGroups.push(...splitTags(args[0]));
+        element.tags.push(type, ...splitTags(args[1]));
+      } else {
+        element.tags.push(type, ...splitTags(args[0]));
+      }
     }
-    const defaultArch = this.defaultArchetypes.get(type);
-    if (defaultArch) {
-      element.tags.push(...defaultArch.tags);
-      if (!element.technology && defaultArch.technology) element.technology = defaultArch.technology;
-      if (!element.description && defaultArch.description) element.description = defaultArch.description;
-      Object.assign(element.properties, defaultArch.properties);
-      element.perspectives.push(...(defaultArch.perspectives || []));
-    }
+    const applyArch = (arch) => {
+      if (!arch) return;
+      element.tags.push(...(arch.tags || []));
+      if (!element.technology && arch.technology) element.technology = arch.technology;
+      if (!element.description && arch.description) element.description = arch.description;
+      if (!element.metadata && arch.metadata) {
+        element.metadata = arch.metadata;
+        if (type === 'Custom Element') element.technology = arch.metadata;
+      }
+      if (!element.url && arch.url) element.url = arch.url;
+      Object.assign(element.properties, arch.properties || {});
+      element.perspectives.push(...(arch.perspectives || []));
+    };
+    applyArch(this.defaultArchetypes.get(type));
     if (archetype) {
-      element.tags.push(...archetype.tags);
-      element.perspectives.push(...(archetype.perspectives || []));
-      if (!element.technology && archetype.technology) element.technology = archetype.technology;
-      if (!element.description && archetype.description) element.description = archetype.description;
-      Object.assign(element.properties, archetype.properties);
+      applyArch(archetype);
       element.archetype = archetype.name;
     }
     element.tags.push(...trailingTags);
     element.tags = [...new Set(element.tags.filter(Boolean))];
-    if (deploymentGroup) element.deploymentGroup = deploymentGroup;
+    if (deploymentGroups.length) {
+      element.deploymentGroups = deploymentGroups;
+      element.deploymentGroup = deploymentGroups[0];
+    }
+    this.inheritDeploymentGroups(element, parent);
     this.registerElement(element);
-
+    if (archetype && archetype.relationships) {
+      for (const r of archetype.relationships) {
+        this.addRelationship({
+          sourceId: element.id, destinationId: r.destinationId,
+          description: r.description, technology: r.technology,
+          tags: ['Relationship', ...r.tags], archetypeName: r.archetypeName,
+          line: r.line || kwTok.line, contextId: parent ? parent.id : null,
+          environment: element.environment,
+        });
+      }
+    }
     if (this.peek().type === '{') {
       this.next();
-      this.parseModelBody(element, element.environment, element.group);
+      this.parseModelBody(element, element.environment, null);
       this.expect('}');
     }
     return element;
+  }
+
+  inheritDeploymentGroups(element, parent) {
+    if (!element.type.endsWith('Instance')) return;
+    const inherited = [];
+    let cur = parent;
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      for (const g of cur.deploymentGroups || []) {
+        if (!inherited.includes(g)) inherited.push(g);
+      }
+      cur = cur.parentId ? this.byId.get(cur.parentId) : null;
+    }
+    const groups = [...new Set([...(element.deploymentGroups || []), ...inherited])];
+    if (groups.length) {
+      element.deploymentGroups = groups;
+      element.deploymentGroup = groups[0];
+    }
   }
 
   /** tags/url/description/technology/properties/perspectives/healthCheck/... */
@@ -858,6 +1282,25 @@ class Parser {
     if (kw === 'url') { this.next(); element.url = this.readStrings(1)[0] || (this.peek().line === t.line ? this.next().value : ''); return true; }
     if (kw === 'description') { this.next(); element.description = this.readStrings(1)[0] || ''; return true; }
     if (kw === 'technology') { this.next(); element.technology = this.readStrings(1)[0] || ''; return true; }
+    if (kw === 'metadata') {
+      this.next(); element.metadata = this.readStrings(1)[0] || '';
+      if (element.type === 'Custom Element') element.technology = element.metadata;
+      return true;
+    }
+    if (kw === 'location') {
+      this.next();
+      element.location = this.readStrings(1)[0] ||
+        (this.peek().line === t.line ? this.next().value : '');
+      return true;
+    }
+    if (kw === 'group') {
+      this.next();
+      const name = this.readStrings(1)[0] ||
+        (this.peek().line === t.line ? this.next().value : '');
+      element.group = element.group
+        ? element.group + this.groupSeparator() + name : name;
+      return true;
+    }
     if (kw === 'properties') { this.next(); Object.assign(element.properties, this.parseProperties()); return true; }
     if (kw === 'perspectives') {
       this.next();
@@ -887,7 +1330,7 @@ class Parser {
     return false;
   }
 
-  parseRelationship(sourceId, parent, archetypeName) {
+  parseRelationship(sourceId, parent, archetypeName, env) {
     let source = sourceId;
     let line;
     if (!source) { const s = this.next(); source = s.value; line = s.line; }
@@ -896,48 +1339,55 @@ class Parser {
     const destTok = this.next();
     let destination = destTok.value;
     if (destination === 'this' && parent) destination = parent.id;
-    let [description, technology, tags] = this.readStrings(3);
-    if (!tags && this.peek().type === 'ident' && this.peek().line === line &&
-        this.peek(1).type !== 'arrow' && this.peek(1).type !== '=') {
-      tags = this.next().value;
-    }
-    const relArch = archetypeName ? this.relationshipArchetypes.get(archetypeName) : null;
-    if (relArch) {
-      if (!description) description = relArch.description;
-      if (!technology) technology = relArch.technology;
-      tags = [tags, ...relArch.tags].filter(Boolean).join(',');
-    }
+    const [description, technology, tags] = this.readStrings(3);
     const rel = {
-      id: String(this.nextRelationshipId++),
       sourceId: source, destinationId: destination,
       description: description || '', technology: technology || '',
       tags: ['Relationship', ...splitTags(tags)], line,
+      archetypeName: archetypeName || null,
+      contextId: parent ? parent.id : null,
+      environment: env || (parent ? parent.environment : null) || null,
     };
     if (this.peek().type === '{') {
       this.next();
       while (!this.atEof() && this.peek().type !== '}') {
         const t = this.peek();
-        if (this.isIdent('tags')) { this.next(); rel.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
+        if (this.isIdent('tags') || this.isIdent('tag')) { this.next(); rel.tags.push(...this.readStrings(8).flatMap(splitTags)); continue; }
         if (this.isIdent('description')) { this.next(); rel.description = this.readStrings(1)[0] || ''; continue; }
         if (this.isIdent('technology')) { this.next(); rel.technology = this.readStrings(1)[0] || ''; continue; }
-        if (this.isIdent('url')) { this.next(); rel.url = this.readStrings(1)[0] || ''; continue; }
+        if (this.isIdent('url')) {
+          this.next();
+          rel.url = this.readStrings(1)[0] ||
+            (this.peek().line === t.line ? this.next().value : '');
+          continue;
+        }
         if (this.isIdent('properties')) { this.next(); rel.properties = this.parseProperties(); continue; }
-        if (this.isIdent('perspectives')) { this.next(); this.skipBlock(); continue; }
+        if (this.isIdent('perspectives')) {
+          this.next();
+          rel.perspectives = rel.perspectives || [];
+          if (this.peek().type === '{') {
+            this.next();
+            while (!this.atEof() && this.peek().type !== '}') {
+              const name = this.next().value;
+              const [desc, value] = this.readStrings(2);
+              rel.perspectives.push({ name, description: desc || '', value: value || '' });
+            }
+            this.expect('}');
+          }
+          continue;
+        }
         this.next(); this.skipStatement(t.line);
       }
       this.expect('}');
     }
-    rel.tags = [...new Set(rel.tags)];
-    this.workspace.model.relationships.push(rel);
-    return rel;
+    return this.addRelationship(rel);
   }
 
   /** Resolve an element reference relative to the enclosing element. */
-  resolveReference(ref, parent) {
+  resolveReference(ref, parent, envName) {
     if (!ref) return null;
     const canonical = String(ref).match(/^([A-Za-z ]+):\/\/(.+)$/);
     if (canonical) {
-      const type = canonical[1].trim().toLowerCase();
       const segments = canonical[2].split('/').map(x => x.trim()).filter(Boolean);
       let candidates = this.workspace.model.elements;
       let current = null;
@@ -948,54 +1398,190 @@ class Parser {
         if (!current) return null;
         candidates = this.workspace.model.elements.filter(e => e.parentId === current.id);
       }
-      if (current && current.type.toLowerCase() !== type &&
-          !(type === 'deploymentnode' && current.type === 'Deployment Node')) {
-        // environment segment matched a top node; still return the deepest match
-      }
       return current;
     }
-    if (this.byId.has(ref)) return this.byId.get(ref);
+    const lower = String(ref).toLowerCase();
+    if (this.byLowerId.has(lower)) return this.byLowerId.get(lower);
     let scope = parent;
     while (scope) {
-      const candidate = `${scope.id}.${ref}`;
-      if (this.byId.has(candidate)) return this.byId.get(candidate);
+      const candidate = `${scope.id}.${ref}`.toLowerCase();
+      if (this.byLowerId.has(candidate)) return this.byLowerId.get(candidate);
       scope = scope.parentId ? this.byId.get(scope.parentId) : null;
     }
-    const matches = this.workspace.model.elements.filter(e => e.id.endsWith('.' + ref));
+    const envId = envName ? this.environmentIds.get(String(envName).toLowerCase())
+      : this.currentEnvId();
+    if (envId) {
+      const candidate = `${envId}.${ref}`.toLowerCase();
+      if (this.byLowerId.has(candidate)) return this.byLowerId.get(candidate);
+    }
+    if (this.identifierScope === 'hierarchical') return null;
+    const matches = this.workspace.model.elements.filter(
+      e => e.id.toLowerCase().endsWith('.' + lower));
     return matches.length === 1 ? matches[0] : null;
   }
 
-  /** Hierarchical DSL allows local references (d -> a inside b.c). */
+  resolveIdString(ref, contextId, envName) {
+    if (!ref) return ref;
+    const context = contextId ? this.byId.get(contextId) : null;
+    const el = this.resolveReference(ref, context, envName);
+    return el ? el.id : ref;
+  }
+
   resolveReferences() {
-    const resolve = (ref) => {
-      if (!ref || this.byId.has(ref)) return ref;
-      const suffix = '.' + ref;
-      const matches = this.workspace.model.elements.filter(e => e.id.endsWith(suffix));
-      return matches.length === 1 ? matches[0].id : ref;
-    };
     for (const r of this.workspace.model.relationships) {
-      r.sourceId = resolve(r.sourceId);
-      r.destinationId = resolve(r.destinationId);
+      r.sourceId = this.resolveIdString(r.sourceId, r.contextId, r.environment);
+      r.destinationId = this.resolveIdString(r.destinationId, r.contextId, r.environment);
     }
     for (const e of this.workspace.model.elements) {
-      if (e.instanceOf) e.instanceOf = resolve(e.instanceOf);
-    }
-    for (const v of this.workspace.views) {
-      if (v.scopeId) v.scopeId = resolve(v.scopeId);
-      v.include = v.include.map(i => i.includes('->')
-        ? i.split('->').map(x => resolve(x.trim())).join('->') : resolve(i));
-      v.exclude = v.exclude.map(i => resolve(i));
-      for (const r of v.dynamicRelationships) {
-        r.sourceId = resolve(r.sourceId);
-        r.destinationId = resolve(r.destinationId);
+      if (e.instanceOf) {
+        e.instanceOf = this.resolveIdString(e.instanceOf, e.parentId, e.environment);
+        const target = this.byId.get(e.instanceOf);
+        if (target && !e.name) e.name = target.name;
+      }
+      if (e.deploymentGroups) {
+        e.deploymentGroups = [...new Set(e.deploymentGroups.map(ref => {
+          const groupEl = this.resolveReference(ref, null, e.environment) ||
+            this.workspace.model.elements.find(x => x.type === 'Deployment Group' &&
+              x.name.toLowerCase() === String(ref).toLowerCase());
+          return groupEl ? groupEl.name : ref;
+        }))];
+        e.deploymentGroup = e.deploymentGroups[0];
       }
     }
+    // instance ids: per deployment node + instantiated element
+    const instanceCounts = new Map();
+    for (const e of this.workspace.model.elements) {
+      if (!e.type.endsWith('Instance')) continue;
+      const key = `${e.parentId}|${e.instanceOf}`;
+      const n = (instanceCounts.get(key) || 0) + 1;
+      instanceCounts.set(key, n);
+      if (e.instanceId === undefined) e.instanceId = n;
+    }
+    for (const v of this.workspace.views) {
+      if (v.scopeId) v.scopeId = this.resolveIdString(v.scopeId, null, v.environment);
+      const normalize = (item) => {
+        if (/^(element|relationship)[.=!]/i.test(item) || item.includes('&&') ||
+            item.includes('||') || item === '*' || item === '*?') return item;
+        if (item.includes('->')) return item; // evaluator resolves operands
+        return this.resolveIdString(item, null, v.environment);
+      };
+      v.include = (v.include || []).map(normalize);
+      v.exclude = (v.exclude || []).map(normalize);
+      v.animation = (v.animation || []).map(step =>
+        Array.isArray(step) ? step.map(id => this.resolveIdString(id, null, v.environment)) : step);
+      for (const r of v.dynamicRelationships || []) {
+        if (r.sourceId) r.sourceId = this.resolveIdString(r.sourceId, v.scopeId, v.environment);
+        if (r.destinationId) {
+          r.destinationId = this.resolveIdString(r.destinationId, v.scopeId, v.environment);
+        }
+      }
+    }
+    // duplicate + parent/child relationships: warn and drop (upstream errors)
+    const seen = new Set();
+    const isAncestor = (a, b) => {
+      let cur = this.byId.get(b);
+      const guard = new Set();
+      while (cur && cur.parentId && !guard.has(cur.parentId)) {
+        guard.add(cur.parentId);
+        if (cur.parentId === a) return true;
+        cur = this.byId.get(cur.parentId);
+      }
+      return false;
+    };
+    this.workspace.model.relationships = this.workspace.model.relationships.filter(r => {
+      const key = `${r.sourceId}->${r.destinationId}|${r.description || ''}`;
+      if (seen.has(key)) {
+        this.warn(r.line, `Duplicitní vztah ${r.sourceId} -> ${r.destinationId} "${r.description || ''}" ignorován`);
+        return false;
+      }
+      seen.add(key);
+      if (this.byId.has(r.sourceId) && this.byId.has(r.destinationId) &&
+          (isAncestor(r.sourceId, r.destinationId) || isAncestor(r.destinationId, r.sourceId))) {
+        this.warn(r.line, `Vztah mezi rodičem a potomkem ${r.sourceId} -> ${r.destinationId} není povolen`);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  sameDeploymentGroup(a, b) {
+    const ga = a.deploymentGroups || [];
+    const gb = b.deploymentGroups || [];
+    if (!ga.length && !gb.length) return true;
+    return ga.some(g => gb.includes(g));
+  }
+
+  replicateDeploymentRelationships() {
+    const elements = this.workspace.model.elements;
+    const instancesOf = (id, env) => elements.filter(e =>
+      e.instanceOf === id && (!env || (e.environment &&
+        e.environment.toLowerCase() === String(env).toLowerCase())));
+    // relationships written inside a deploymentEnvironment refer to instances
+    const rewritten = [];
+    for (const r of this.workspace.model.relationships) {
+      if (!r.environment) { rewritten.push(r); continue; }
+      const sourceEl = this.byId.get(r.sourceId);
+      const destEl = this.byId.get(r.destinationId);
+      const sourceInstances = sourceEl && !sourceEl.environment
+        ? instancesOf(r.sourceId, r.environment) : [];
+      const destInstances = destEl && !destEl.environment
+        ? instancesOf(r.destinationId, r.environment) : [];
+      if (!sourceInstances.length && !destInstances.length) { rewritten.push(r); continue; }
+      const sources = sourceInstances.length ? sourceInstances.map(e => e.id) : [r.sourceId];
+      const dests = destInstances.length ? destInstances.map(e => e.id) : [r.destinationId];
+      let first = true;
+      for (const s of sources) {
+        for (const d of dests) {
+          const sEl = this.byId.get(s), dEl = this.byId.get(d);
+          if (sEl && dEl && sEl.type.endsWith('Instance') && dEl.type.endsWith('Instance') &&
+              !this.sameDeploymentGroup(sEl, dEl)) continue;
+          if (first) {
+            rewritten.push({ ...r, sourceId: s, destinationId: d });
+            first = false;
+          } else {
+            rewritten.push({
+              ...r, id: String(this.allocId()), sourceId: s, destinationId: d,
+              linkedRelationshipId: r.id,
+            });
+          }
+        }
+      }
+      if (first) rewritten.push(r);
+    }
+    this.workspace.model.relationships = rewritten;
+    // replicate static relationships to instances in the same environment/group
+    const existing = new Set(this.workspace.model.relationships.map(
+      r => `${r.sourceId}->${r.destinationId}|${r.description || ''}`));
+    const replicated = [];
+    for (const r of [...this.workspace.model.relationships]) {
+      const sourceEl = this.byId.get(r.sourceId);
+      const destEl = this.byId.get(r.destinationId);
+      if (!sourceEl || !destEl || sourceEl.environment || destEl.environment) continue;
+      if (!['Person', 'Software System', 'Container', 'Component', 'Custom Element']
+          .includes(sourceEl.type) ||
+          !['Person', 'Software System', 'Container', 'Component', 'Custom Element']
+          .includes(destEl.type)) continue;
+      for (const sInst of instancesOf(r.sourceId)) {
+        for (const dInst of instancesOf(r.destinationId, sInst.environment)) {
+          if (!this.sameDeploymentGroup(sInst, dInst)) continue;
+          const key = `${sInst.id}->${dInst.id}|${r.description || ''}`;
+          if (existing.has(key)) continue;
+          existing.add(key);
+          replicated.push({
+            id: String(this.allocId()),
+            sourceId: sInst.id, destinationId: dInst.id,
+            description: r.description || '', technology: r.technology || '',
+            interactionStyle: r.interactionStyle,
+            tags: ['Relationship'], linkedRelationshipId: r.id,
+            properties: {}, perspectives: [], line: r.line, replicated: true,
+          });
+        }
+      }
+    }
+    this.workspace.model.relationships.push(...replicated);
   }
 
   applyImpliedRelationships() {
-    const mode = this.workspace.model.impliedRelationships;
-    if (!mode || mode === 'false' || mode === 'none') return;
-    const existing = new Set(this.workspace.model.relationships.map(r => `${r.sourceId}->${r.destinationId}`));
     const ancestors = (el) => {
       const out = []; const seen = new Set([el.id]); let cur = el;
       while (cur && cur.parentId && !seen.has(cur.parentId)) {
@@ -1004,31 +1590,150 @@ class Parser {
       }
       return out;
     };
-    // implied endpoints: element + ancestors; instances imply their
-    // container/system and its ancestors, not deployment-node parents
-    const endpoints = (el) => {
-      if (el.instanceOf && this.byId.has(el.instanceOf)) {
-        const target = this.byId.get(el.instanceOf);
-        return [el, target, ...ancestors(target)];
-      }
-      return [el, ...ancestors(el)].filter(e =>
-        !['Deployment Node', 'Infrastructure Node'].includes(e.type) || e === el);
-    };
+    const isAncestorOf = (a, b) => ancestors(b).some(x => x.id === a.id);
     const implied = [];
-    for (const rel of [...this.workspace.model.relationships]) {
+    const ordered = [...this.workspace.model.relationships]
+      .sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+    for (const rel of ordered) {
+      // mode in force when the relationship was created (not retroactive)
+      const mode = rel.impliedMode || this.workspace.model.impliedRelationships;
+      if (!mode || mode === 'false' || mode === 'none') continue;
       const s = this.byId.get(rel.sourceId), d = this.byId.get(rel.destinationId);
       if (!s || !d) continue;
-      for (const sa of endpoints(s)) {
-        for (const da of endpoints(d)) {
+      const staticTypes = ['Custom Element', 'Person', 'Software System', 'Container', 'Component'];
+      if (!staticTypes.includes(s.type) || !staticTypes.includes(d.type)) continue;
+      const sources = [s, ...ancestors(s)];
+      const dests = [d, ...ancestors(d)];
+      for (const sa of sources) {
+        for (const da of dests) {
           if (sa.id === da.id) continue;
-          const key = `${sa.id}->${da.id}`;
-          if (existing.has(key)) continue;
-          existing.add(key);
-          implied.push({ ...rel, id: String(this.nextRelationshipId++), sourceId: sa.id, destinationId: da.id, implied: true });
+          if (sa.id === s.id && da.id === d.id) continue;
+          if (isAncestorOf(sa, da) || isAncestorOf(da, sa)) continue;
+          // only relationships that existed when this one was created
+          // block the implied relationship (upstream creates it eagerly)
+          const exists = [...this.workspace.model.relationships, ...implied].some(r =>
+            r.sourceId === sa.id && r.destinationId === da.id &&
+            (r.implied || (Number(r.id) || 0) < (Number(rel.id) || 0)) &&
+            (mode !== 'unlesssame' || (r.description || '') === (rel.description || '')));
+          if (exists) continue;
+          implied.push({
+            id: String(this.allocId()),
+            sourceId: sa.id, destinationId: da.id,
+            description: rel.description || '', technology: rel.technology || '',
+            tags: ['Relationship'], linkedRelationshipId: rel.id,
+            properties: {}, perspectives: [], line: rel.line, implied: true,
+          });
         }
       }
     }
     this.workspace.model.relationships.push(...implied);
+  }
+
+  resolveDynamicViews() {
+    const rels = this.workspace.model.relationships;
+    for (const view of this.workspace.views) {
+      if (view.type !== 'dynamic') continue;
+      const scope = view.scopeId ? this.byId.get(view.scopeId) : null;
+      const seenRelIds = new Set();
+      for (const r of view.dynamicRelationships || []) {
+        let modelRel = null;
+        if (r.relationshipId) {
+          modelRel = rels.find(x => x.identifier === r.relationshipId || x.id === r.relationshipId);
+          if (modelRel) {
+            r.sourceId = modelRel.sourceId;
+            r.destinationId = modelRel.destinationId;
+          }
+        } else {
+          const direct = rels.filter(x => x.sourceId === r.sourceId &&
+            x.destinationId === r.destinationId);
+          modelRel = direct.find(x => r.description && x.description === r.description) ||
+            direct.find(x => r.technology && x.technology === r.technology) ||
+            direct[0] || null;
+          if (!modelRel) {
+            const reverse = rels.find(x => x.sourceId === r.destinationId &&
+              x.destinationId === r.sourceId && seenRelIds.has(x.id));
+            if (reverse) {
+              modelRel = reverse;
+              r.response = true;
+            }
+          }
+        }
+        if (!modelRel) {
+          r.invalid = true;
+          this.warn(r.line || view.line,
+            `Dynamický vztah ${r.sourceId || r.relationshipId} -> ${r.destinationId || ''} v modelu neexistuje`);
+          continue;
+        }
+        r.relationshipId = modelRel.id;
+        if (!r.description) r.description = modelRel.description || '';
+        if (!r.technology) r.technology = modelRel.technology || '';
+        seenRelIds.add(modelRel.id);
+        // scope checks
+        if (scope) {
+          for (const id of [r.sourceId, r.destinationId]) {
+            const el = this.byId.get(id);
+            if (!el) continue;
+            const bad = id === scope.id ||
+              (scope.type === 'Software System' && el.type === 'Component') ||
+              (scope.type === 'Container' && el.type === 'Component' &&
+                el.parentId !== scope.id);
+            if (bad) {
+              this.warn(r.line || view.line,
+                `Prvek ${id} není povolen v dynamickém pohledu se scope ${scope.id}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  validateModel() {
+    const byId = this.byId;
+    for (const e of this.workspace.model.elements) {
+      const parent = e.parentId ? byId.get(e.parentId) : null;
+      if (e.type === 'Container' && !parent) {
+        this.warn(e.line, `Container '${e.id}' je na úrovni modelu, patří do softwareSystem`);
+      }
+      if (e.type === 'Component' && (!parent || parent.type !== 'Container')) {
+        this.warn(e.line, `Component '${e.id}' nepatří do containeru`);
+      }
+      if (e.type === 'Person' && parent) {
+        this.warn(e.line, `Person '${e.id}' nesmí být uvnitř '${parent.id}'`);
+      }
+      if (e.type === 'Software System' && parent) {
+        this.warn(e.line, `SoftwareSystem '${e.id}' nesmí být uvnitř '${parent.id}'`);
+      }
+      if (e.type.endsWith('Instance') && (!parent || parent.type !== 'Deployment Node')) {
+        this.warn(e.line, `Instance '${e.id}' je mimo deploymentNode`);
+      }
+      if ((e.type === 'Deployment Node' || e.type === 'Infrastructure Node') && !e.environment) {
+        this.warn(e.line, `${e.type} '${e.id}' je mimo deploymentEnvironment`);
+      }
+      if (e.instanceOf && !byId.has(e.instanceOf)) {
+        this.warn(e.line, `Instance '${e.id}' odkazuje na neznámý prvek '${e.instanceOf}'`);
+      }
+    }
+    for (const r of this.workspace.model.relationships) {
+      if (r.implied || r.replicated) continue;
+      if (!byId.has(r.sourceId)) {
+        this.warn(r.line, `Vztah odkazuje na neznámý zdroj '${r.sourceId}' (ghost)`);
+      }
+      if (!byId.has(r.destinationId)) {
+        this.warn(r.line, `Vztah odkazuje na neznámý cíl '${r.destinationId}' (ghost)`);
+      }
+      if (r.sourceId === r.destinationId) {
+        this.warn(r.line, `Vztah prvku '${r.sourceId}' na sebe sama (a -> a)`);
+      }
+    }
+    for (const v of this.workspace.views) {
+      if (v.scopeId && !byId.has(v.scopeId)) {
+        this.warn(v.line, `Pohled '${v.key}' odkazuje na neznámé scope '${v.scopeId}'`);
+      }
+      if (v.type === 'filtered' &&
+          !this.workspace.views.some(b => b.key === v.baseViewKey)) {
+        this.warn(v.line, `Filtrovaný pohled '${v.key}' odkazuje na neznámý základní pohled '${v.baseViewKey}'`);
+      }
+    }
   }
 
   // ---------------------------------------------------------------- views
@@ -1043,9 +1748,11 @@ class Parser {
       if (kw === 'styles') { this.next(); this.parseStyles(); continue; }
       if (kw === 'theme' || kw === 'themes') {
         this.next();
-        const values = this.readStrings(8);
-        if (!values.length && this.peek().line === t.line) values.push(this.next().value);
-        this.workspace.themes.push(...values);
+        while (this.peek().line === t.line &&
+               ['string', 'ident'].includes(this.peek().type) &&
+               !(this.peek().type === 'ident' && VIEW_KEYWORDS.has(this.peek().value.toLowerCase()))) {
+          this.workspace.themes.push(this.next().value);
+        }
         continue;
       }
       if (kw === 'branding') {
@@ -1055,14 +1762,39 @@ class Parser {
           while (!this.atEof() && this.peek().type !== '}') {
             const key = this.next();
             const [v] = this.readStrings(1);
-            if (key.type === 'ident') this.workspace.branding[key.value] = v || '';
+            const value = v !== undefined ? v
+              : (this.peek().line === key.line ? this.next().value : '');
+            if (key.type === 'ident') this.workspace.branding[key.value] = value;
             if (this.peek().type === '{') this.skipBlock();
           }
           this.expect('}');
         }
         continue;
       }
-      if (kw === 'terminology') { this.next(); this.skipBlock(); continue; }
+      if (kw === 'terminology') {
+        this.next();
+        if (this.peek().type === '{') {
+          this.next();
+          while (!this.atEof() && this.peek().type !== '}') {
+            const key = this.next();
+            if (key.type !== 'ident') continue;
+            const [v] = this.readStrings(1);
+            const value = v !== undefined ? v
+              : (this.peek().line === key.line ? this.next().value : '');
+            const canonical = {
+              enterprise: 'enterprise', person: 'person',
+              softwaresystem: 'softwareSystem', container: 'container',
+              component: 'component', code: 'code',
+              deploymentnode: 'deploymentNode',
+              infrastructurenode: 'infrastructureNode',
+              relationship: 'relationship',
+            }[key.value.toLowerCase()] || key.value;
+            this.workspace.terminology[canonical] = value;
+          }
+          this.expect('}');
+        }
+        continue;
+      }
       if (kw === 'properties') {
         this.next();
         this.workspace.viewProperties = this.parseProperties();
@@ -1070,10 +1802,12 @@ class Parser {
       }
       if (kw === 'defaultview') {
         this.next();
-        const v = this.next();
-        this.workspace.defaultViewKey = v.value;
+        if (this.peek().line === t.line) {
+          this.workspace.defaultViewKey = this.next().value;
+        }
         continue;
       }
+      if (kw === 'configuration') { this.next(); this.parseConfiguration(); continue; }
       if (['systemlandscape', 'systemcontext', 'container', 'component', 'deployment',
            'dynamic', 'filtered', 'custom', 'image', 'model'].includes(kw)) {
         this.parseView(kw); continue;
@@ -1082,6 +1816,22 @@ class Parser {
       this.next(); this.skipStatement(t.line);
     }
     this.expect('}');
+  }
+
+  generatedViewKey(kind) {
+    const prefix = {
+      systemlandscape: 'SystemLandscape', systemcontext: 'SystemContext',
+      container: 'Container', component: 'Component', deployment: 'Deployment',
+      dynamic: 'Dynamic', filtered: 'Filtered', custom: 'Custom', image: 'Image',
+      model: 'Model',
+    }[kind] || 'View';
+    let n = 1;
+    let key = `${prefix}-${String(n).padStart(3, '0')}`;
+    while (this.workspace.views.some(v => v.key === key)) {
+      n++;
+      key = `${prefix}-${String(n).padStart(3, '0')}`;
+    }
+    return key;
   }
 
   parseView(kind) {
@@ -1094,38 +1844,41 @@ class Parser {
       autoLayout: null, line: kwTok.line,
     };
     const positional = [];
-    while (['ident', 'string', 'number', '*'].includes(this.peek().type) && this.peek().line === kwTok.line) {
+    while (['ident', 'string', 'number', '*'].includes(this.peek().type) &&
+           this.peek().line === kwTok.line) {
       positional.push(this.next().value);
     }
+    // header grammar: ... [key] [description]  (last arg is description)
     if (kind === 'systemlandscape' || kind === 'custom' || kind === 'model') {
-      view.key = positional[0] || kind;
-      view.title = positional[1] || '';
+      view.key = positional[0] || '';
+      view.description = positional[1] || '';
     } else if (kind === 'filtered') {
       view.baseViewKey = positional[0] || null;
-      view.filterMode = (positional[1] || 'include').toLowerCase();
+      view.filterMode = (positional[1] || 'exclude').toLowerCase();
       view.filterTags = splitTags(positional[2]);
-      view.key = positional[3] || `filtered-${view.baseViewKey}`;
-      view.title = positional[4] || '';
+      view.key = positional[3] || '';
+      view.description = positional[4] || '';
     } else if (kind === 'deployment') {
       view.scopeId = positional[0] && positional[0] !== '*' ? positional[0] : null;
       view.environment = positional[1]
         ? (this.environmentAliases.get(String(positional[1]).toLowerCase()) || positional[1])
         : null;
-      view.key = positional[2] || `deployment-${view.environment || ''}`;
-      view.title = positional[3] || '';
-    } else if (kind === 'dynamic') {
-      // dynamic [scope] [key] [title]
-      if (positional.length >= 2 && this.byId.has(positional[0])) {
-        view.scopeId = positional[0]; view.key = positional[1]; view.title = positional[2] || '';
-      } else { view.key = positional[0] || 'dynamic'; view.title = positional[1] || ''; }
-    } else if (kind === 'image') {
+      view.key = positional[2] || '';
+      view.description = positional[3] || '';
+    } else if (kind === 'dynamic' || kind === 'image') {
       view.scopeId = positional[0] && positional[0] !== '*' ? positional[0] : null;
-      view.key = positional[1] || 'image';
-      view.title = positional[2] || '';
+      view.key = positional[1] || '';
+      view.description = positional[2] || '';
     } else { // systemcontext / container / component
-      view.scopeId = positional[0] || null;
-      view.key = positional[1] || `${kind}-${view.scopeId || ''}`;
-      view.title = positional[2] || '';
+      view.scopeId = positional[0] && positional[0] !== '*' ? positional[0] : null;
+      view.key = positional[1] || '';
+      view.description = positional[2] || '';
+    }
+    if (!view.key) {
+      view.key = this.generatedViewKey(kind);
+      view.generatedKey = true;
+    } else if (this.workspace.views.some(v => v.key === view.key)) {
+      this.warn(kwTok.line, `Duplicitní klíč pohledu '${view.key}'`);
     }
     if (this.peek().type === '{') {
       this.next();
@@ -1133,6 +1886,7 @@ class Parser {
       this.expect('}');
     }
     if (!view.title) view.title = defaultViewTitle(view, this.byId);
+    delete view._seq;
     this.workspace.views.push(view);
     return view;
   }
@@ -1141,44 +1895,60 @@ class Parser {
     while (!this.atEof() && this.peek().type !== '}') {
       const t = this.peek();
       if (t.type === 'directive') { this.parseDirective('view'); continue; }
-      // dynamic relationship: [n:] a -> b "..."
-      if (view.type === 'dynamic' && (t.type === 'number' || (t.type === 'ident' && this.peek(1).type === 'arrow'))) {
-        this.parseDynamicRelationship(view); continue;
+      if (view.type === 'dynamic' && t.type === '{') {
+        this.parseParallelBlock(view);
+        continue;
       }
-      if (view.type === 'dynamic' && t.type === '{') { // parallel block
-        this.next();
-        while (!this.atEof() && this.peek().type !== '}') this.parseDynamicRelationship(view);
-        this.expect('}'); continue;
+      if (view.type === 'dynamic' &&
+          (t.type === 'number' || t.type === 'ident') &&
+          !['autolayout', 'title', 'description', 'properties', 'defaultview']
+            .includes(String(t.value).toLowerCase())) {
+        this.parseDynamicRelationship(view);
+        continue;
       }
       if (t.type !== 'ident') { this.next(); continue; }
       const kw = t.value.toLowerCase();
       if (kw === 'include' || kw === 'exclude') {
         this.next();
-        const items = [];
-        while (this.peek().line === t.line && this.peek().type !== '}' && !this.atEof() &&
-               !(this.peek().type === 'ident' &&
-                 ['autolayout', 'title', 'description', 'animation', 'properties'].includes(this.peek().value.toLowerCase()))) {
-          const item = this.next();
-          if (item.type === 'arrow') {
-            const prev = items.pop();
-            const dest = this.next();
-            items.push(`${prev}->${dest.value}`);
-          } else if (item.type !== ',') items.push(item.value);
-        }
+        const items = this.readIncludeItems(t.line,
+          ['autolayout', 'title', 'description', 'animation', 'properties',
+           'include', 'exclude', 'defaultview']);
         view[kw].push(...items);
         continue;
       }
       if (kw === 'autolayout') {
         this.next();
-        const direction = (this.peek().line === t.line && this.peek().type === 'ident')
-          ? this.next().value.toLowerCase() : 'tb';
+        let direction = 'lr';
+        if (this.peek().line === t.line && this.peek().type === 'ident' &&
+            /^(tb|bt|lr|rl|topbottom|bottomtop|leftright|rightleft)$/i.test(this.peek().value)) {
+          direction = this.next().value.toLowerCase()
+            .replace('topbottom', 'tb').replace('bottomtop', 'bt')
+            .replace('leftright', 'lr').replace('rightleft', 'rl');
+        }
         const numbers = [];
-        while (this.peek().type === 'number' && this.peek().line === t.line) numbers.push(Number(this.next().value));
-        view.autoLayout = { direction, rankSeparation: numbers[0] || 300, nodeSeparation: numbers[1] || 300 };
+        let vertices = true;
+        while (this.peek().line === t.line &&
+               (this.peek().type === 'number' || this.peek().type === 'ident')) {
+          const tok = this.next();
+          if (tok.type === 'number') numbers.push(Number(tok.value));
+          else if (/^(true|false)$/i.test(tok.value)) vertices = tok.value.toLowerCase() === 'true';
+        }
+        view.autoLayout = {
+          direction,
+          rankSeparation: numbers[0] !== undefined ? numbers[0] : 300,
+          nodeSeparation: numbers[1] !== undefined ? numbers[1] : 300,
+          edgeSeparation: numbers[2] !== undefined ? numbers[2] : 300,
+          vertices,
+        };
         continue;
       }
       if (kw === 'title') { this.next(); view.title = this.readStrings(1)[0] || ''; continue; }
       if (kw === 'description') { this.next(); view.description = this.readStrings(1)[0] || ''; continue; }
+      if (kw === 'defaultview') {
+        this.next();
+        this.workspace.defaultViewKey = view.key;
+        continue;
+      }
       if (kw === 'animation') {
         this.next();
         if (this.peek().type === '{') {
@@ -1188,7 +1958,9 @@ class Parser {
             const item = this.next();
             if (item.type !== 'ident' && item.type !== 'string') continue;
             if (currentLine === null) currentLine = item.line;
-            if (item.line !== currentLine) { view.animation.push(step); step = []; currentLine = item.line; }
+            if (item.line !== currentLine) {
+              view.animation.push(step); step = []; currentLine = item.line;
+            }
             step.push(item.value);
           }
           if (step.length) view.animation.push(step);
@@ -1197,15 +1969,23 @@ class Parser {
         continue;
       }
       if (kw === 'properties') { this.next(); view.properties = this.parseProperties(); continue; }
-      if (kw === 'plantuml' || kw === 'mermaid' || kw === 'kroki' || kw === 'image') {
+      if (kw === 'plantuml' || kw === 'mermaid' || kw === 'kroki' || kw === 'image' ||
+          kw === 'light' || kw === 'dark') {
         this.next();
-        view.imageType = kw;
         const parts = [];
         while (this.peek().line === t.line && this.peek().type !== '}' && !this.atEof()) {
           parts.push(this.next().value);
         }
-        view.imageSource = parts.join(' ');
-        this.skipBlock();
+        const content = parts.join(' ');
+        if (kw === 'light') view.contentLight = content;
+        else if (kw === 'dark') view.contentDark = content;
+        else {
+          view.imageType = kw;
+          view.contentType = kw;
+          view.imageSource = content;
+          view.content = content;
+        }
+        if (this.peek().type === '{') this.skipBlock();
         continue;
       }
       this.warn(t.line, `V pohledu ${view.key} přeskočeno '${t.value}'`);
@@ -1213,23 +1993,90 @@ class Parser {
     }
   }
 
-  parseDynamicRelationship(view) {
-    let order = null;
-    if (this.peek().type === 'number') {
-      order = this.next().value;
-      if (this.peek().type === ':') this.next();
+  parseParallelBlock(view) {
+    // faithful port of upstream SequenceNumber parallel counters
+    if (!view._seq) view._seq = { parent: null, sequence: 0, incremented: false };
+    const parent = view._seq;
+    const counter = { parent, sequence: parent.sequence, incremented: false };
+    view._seq = counter;
+    let hasRelationships = false;
+    this.expect('{');
+    while (!this.atEof() && this.peek().type !== '}') {
+      const t = this.peek();
+      if (t.type === '{') { this.parseParallelBlock(view); continue; }
+      if (t.type === 'ident' &&
+          ['autolayout', 'title', 'description', 'properties'].includes(t.value.toLowerCase())) {
+        break;
+      }
+      const before = view.dynamicRelationships.length;
+      this.parseDynamicRelationship(view);
+      if (view.dynamicRelationships.length > before) hasRelationships = true;
+      else if (this.peek() === t) this.next();
     }
-    const source = this.next().value;
-    if (this.peek().type !== 'arrow') return;
-    this.next();
-    const destination = this.next().value;
-    const [description, technology] = this.readStrings(2);
-    view.dynamicRelationships.push({
-      order: order || String(view.dynamicRelationships.length + 1),
-      sourceId: source, destinationId: destination,
-      description: description || '', technology: technology || '',
-    });
-    if (this.peek().type === '{') this.skipBlock();
+    if (this.peek().type === '}') this.expect('}');
+    if (!hasRelationships) {
+      // group of parallel sequences: continue numbering after it
+      const sequence = counter.sequence;
+      view._seq = counter.parent;
+      view._seq.sequence = sequence;
+      if (!counter.incremented) {
+        view._seq.sequence++;
+        view._seq.incremented = true;
+      }
+    } else {
+      view._seq = counter.parent;
+    }
+  }
+
+  parseDynamicRelationship(view) {
+    if (!view._seq) view._seq = { parent: null, sequence: 0, incremented: false };
+    let explicitOrder = null;
+    const first = this.peek();
+    if (first.type === 'number' && this.peek(1).type === ':') {
+      explicitOrder = this.next().value;
+      this.next(); // :
+    }
+    const sourceTok = this.next();
+    if (sourceTok.type === 'eof' || sourceTok.type === '}') return;
+    const line = sourceTok.line;
+    let rel;
+    if (this.peek().type === 'arrow') {
+      this.next();
+      const destination = this.next().value;
+      const [description, technology] = this.readStrings(2);
+      rel = {
+        sourceId: sourceTok.value, destinationId: destination,
+        description: description || '', technology: technology || '', line,
+      };
+    } else {
+      // relationship-by-identifier form: [order:] <relationshipId> [description]
+      const [description] = this.readStrings(1);
+      rel = {
+        relationshipId: sourceTok.value, sourceId: '', destinationId: '',
+        description: description || '', technology: '', line,
+      };
+    }
+    view._seq.sequence++;
+    view._seq.incremented = true;
+    rel.order = explicitOrder !== null ? String(explicitOrder) : String(view._seq.sequence);
+    if (this.peek().type === '{' && this.peek(1).type === 'ident' &&
+        ['url', 'properties'].includes(this.peek(1).value.toLowerCase())) {
+      this.next();
+      while (!this.atEof() && this.peek().type !== '}') {
+        const t = this.peek();
+        if (this.isIdent('url')) {
+          this.next();
+          rel.url = this.readStrings(1)[0] ||
+            (this.peek().line === t.line ? this.next().value : '');
+          continue;
+        }
+        if (this.isIdent('properties')) { this.next(); rel.properties = this.parseProperties(); continue; }
+        this.next(); this.skipStatement(t.line);
+      }
+      this.expect('}');
+    }
+    view.dynamicRelationships.push(rel);
+    return rel;
   }
 
   parseStyles() {
@@ -1237,6 +2084,15 @@ class Parser {
     this.next();
     while (!this.atEof() && this.peek().type !== '}') {
       const t = this.peek();
+      if (this.isIdent('theme') || this.isIdent('themes')) {
+        this.next();
+        while (this.peek().line === t.line &&
+               ['string', 'ident'].includes(this.peek().type) &&
+               !(this.peek().type === 'ident' && VIEW_KEYWORDS.has(this.peek().value.toLowerCase()))) {
+          this.workspace.themes.push(this.next().value);
+        }
+        continue;
+      }
       if (this.isIdent('element') || this.isIdent('relationship')) {
         const kind = this.next().value.toLowerCase();
         const [tag] = this.readStrings(1);
@@ -1247,7 +2103,8 @@ class Parser {
             const prop = this.next();
             if (prop.type !== 'ident') continue;
             const valTok = this.peek().line === prop.line ? this.next() : null;
-            if (valTok) style[prop.value] = valTok.value;
+            if (valTok) style[normalizeStyleProperty(prop.value)] =
+              normalizeStyleValue(prop.value, valTok.value);
           }
           this.expect('}');
         }
@@ -1261,22 +2118,54 @@ class Parser {
 }
 
 function matchesExpression(element, expr, byId) {
-  const m = String(expr).match(/^element\.(\w+)==(.+)$/);
+  const m = String(expr).match(/^element\.(\w+)(==|!=)(.+)$/);
   if (m) {
-    const [, field, value] = m;
-    if (field === 'parent') return element.parentId === value || (element.parentId || '').endsWith('.' + value);
-    if (field === 'tag') return element.tags.includes(value);
-    if (field === 'type') return element.type.replace(/ /g, '') === value;
-    if (field === 'technology') return element.technology === value;
-    return false;
+    const [, field, op, value] = m;
+    let result = false;
+    if (field === 'parent') result = element.parentId === value || (element.parentId || '').endsWith('.' + value);
+    else if (field === 'tag') result = element.tags.includes(value);
+    else if (field === 'type') result = element.type.replace(/ /g, '').toLowerCase() === value.toLowerCase();
+    else if (field === 'technology') result = element.technology === value;
+    else if (field === 'group') result = element.group === value;
+    return op === '!=' ? !result : result;
   }
-  // bare identifier = a group name or an element id
   return element.group === expr || element.id === expr;
 }
 
 function splitTags(value) {
   if (!value) return [];
   return String(value).split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function normalizeImpliedMode(value) {
+  const v = String(value || '').toLowerCase();
+  if (v === 'false' || v.includes('defaultimplied')) return 'none';
+  if (v.includes('unlesssame')) return 'unlesssame';
+  if (v === 'true' || v.includes('unlessany') || v === 'unless') return 'unless';
+  return v || 'unless';
+}
+
+const STYLE_PROPERTIES = {
+  background: 'background', color: 'color', colour: 'color', stroke: 'stroke',
+  strokewidth: 'strokeWidth', fontsize: 'fontSize', width: 'width', height: 'height',
+  shape: 'shape', icon: 'icon', border: 'border', opacity: 'opacity',
+  metadata: 'metadata', description: 'description', thickness: 'thickness',
+  style: 'style', dashed: 'dashed', routing: 'routing', position: 'position',
+  jump: 'jump',
+};
+function normalizeStyleProperty(name) {
+  return STYLE_PROPERTIES[String(name).toLowerCase()] || name;
+}
+function normalizeStyleValue(name, value) {
+  const prop = normalizeStyleProperty(name);
+  if (prop === 'metadata' || prop === 'dashed' || prop === 'jump') {
+    if (/^(true|false)$/i.test(String(value))) return String(value).toLowerCase() === 'true';
+  }
+  if (['strokeWidth', 'fontSize', 'width', 'height', 'thickness', 'opacity', 'position']
+      .includes(prop) && /^-?\d+(\.\d+)?$/.test(String(value))) {
+    return Number(value);
+  }
+  return value;
 }
 
 function defaultViewTitle(view, byId) {
@@ -1287,8 +2176,12 @@ function defaultViewTitle(view, byId) {
     case 'systemcontext': return `${scopeName} - System Context`;
     case 'container': return `${scopeName} - Containers`;
     case 'component': return `${scopeName} - Components`;
-    case 'deployment': return `${scopeName} - Deployment (${view.environment || ''})`;
+    case 'deployment': return scopeName
+      ? `${scopeName} - Deployment (${view.environment || ''})`
+      : `Deployment (${view.environment || ''})`;
     case 'dynamic': return scopeName ? `${scopeName} - Dynamic` : 'Dynamic';
+    case 'custom': return 'Custom';
+    case 'filtered': return `Filtered: ${view.baseViewKey || ''}`;
     default: return view.key;
   }
 }
@@ -1301,21 +2194,53 @@ function parseDsl(source, options = {}) {
 function mergeWorkspaces(target, parent, parser) {
   if (!target.name || target.name === 'Untitled workspace') target.name = parent.name;
   if (!target.description) target.description = parent.description;
-  const existingIds = new Set(target.model.elements.map(e => e.id));
+  if (parser) {
+    // archetypes, constants and identifier scope are inherited
+    for (const arch of parent.archetypes || []) {
+      if (!parser.archetypes.has(arch.name)) parser.archetypes.set(arch.name, arch);
+    }
+    for (const arch of parent.relationshipArchetypes || []) {
+      if (!parser.relationshipArchetypes.has(arch.name)) {
+        parser.relationshipArchetypes.set(arch.name, arch);
+      }
+    }
+    for (const arch of parent.defaultArchetypes || []) {
+      const type = ELEMENT_KEYWORDS[arch.base];
+      if (type && !parser.defaultArchetypes.has(type)) parser.defaultArchetypes.set(type, arch);
+    }
+    if (!parser.defaultRelationshipArchetype && parent.defaultRelationshipArchetype) {
+      parser.defaultRelationshipArchetype = parent.defaultRelationshipArchetype;
+    }
+    for (const [k, v] of Object.entries(parent.constants || {})) {
+      if (!(k in parser.constants)) parser.constants[k] = v;
+    }
+    if (parent.identifierScope) parser.identifierScope = parent.identifierScope;
+    if (parent.model && parent.model.impliedRelationships) {
+      target.model.impliedRelationships = parent.model.impliedRelationships;
+    }
+  }
+  const existingIds = new Set(target.model.elements.map(e => e.id.toLowerCase()));
   for (const element of parent.model.elements) {
-    if (existingIds.has(element.id)) continue;
-    const copy = { ...element, numericId: parser ? parser.nextNumericId++ : element.numericId };
+    if (existingIds.has(element.id.toLowerCase())) continue;
+    const copy = { ...element, numericId: parser ? parser.allocId() : element.numericId };
     target.model.elements.push(copy);
-    if (parser) parser.byId.set(copy.id, copy);
+    if (parser) {
+      parser.byId.set(copy.id, copy);
+      parser.byLowerId.set(copy.id.toLowerCase(), copy);
+    }
   }
   const relKey = r => [r.sourceId, r.destinationId, r.description, r.technology].join('|');
   const existingRels = new Set(target.model.relationships.map(relKey));
   for (const rel of parent.model.relationships) {
     if (existingRels.has(relKey(rel))) continue;
-    target.model.relationships.push({ ...rel, id: parser ? String(parser.nextRelationshipId++) : rel.id });
+    target.model.relationships.push({
+      ...rel, id: parser ? String(parser.allocId()) : rel.id,
+    });
   }
   for (const env of parent.model.deploymentEnvironments || []) {
-    if (!target.model.deploymentEnvironments.includes(env)) target.model.deploymentEnvironments.push(env);
+    if (!target.model.deploymentEnvironments.includes(env)) {
+      target.model.deploymentEnvironments.push(env);
+    }
   }
   const viewKeys = new Set(target.views.map(v => v.key));
   for (const view of parent.views) if (!viewKeys.has(view.key)) target.views.push(view);
@@ -1324,7 +2249,18 @@ function mergeWorkspaces(target, parent, parser) {
   target.themes.push(...(parent.themes || []));
   target.properties = target.properties || {};
   Object.assign(target.properties, parent.properties || {});
+  target.model.properties = target.model.properties || {};
+  Object.assign(target.model.properties, (parent.model || {}).properties || {});
+  target.terminology = { ...(parent.terminology || {}), ...(target.terminology || {}) };
+  target.branding = { ...(parent.branding || {}), ...(target.branding || {}) };
+  target.configuration = { ...(parent.configuration || {}), ...(target.configuration || {}) };
+  if (!target.defaultViewKey && parent.defaultViewKey) {
+    target.defaultViewKey = parent.defaultViewKey;
+  }
   if (!target.documentation && parent.documentation) target.documentation = parent.documentation;
 }
 
-module.exports = { parseDsl, Parser, ELEMENT_KEYWORDS, mergeWorkspaces };
+module.exports = {
+  parseDsl, Parser, ELEMENT_KEYWORDS, mergeWorkspaces,
+  normalizeStyleProperty, normalizeStyleValue, matchesExpression,
+};

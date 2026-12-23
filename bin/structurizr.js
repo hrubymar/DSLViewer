@@ -4,8 +4,14 @@
  * CLI compatible in spirit with the Java Structurizr CLI commands:
  *   structurizr validate <file.dsl>
  *   structurizr inspect  <file.dsl>
- *   structurizr export   <file.dsl> -format mermaid|plantuml|dot|svg|json|dsl [-output dir]
+ *   structurizr export   <file.dsl|file.json> -format mermaid|plantuml|dot|svg|json|dsl [-output dir]
  *   structurizr list     <file.dsl>
+ *   structurizr merge    <file.dsl> <other.json> [-output file.json]
+ *   structurizr push     <file.dsl> -id N -key K [-url URL] [-branch B] [-no-merge]
+ *   structurizr pull     [output.json] -id N -key K [-url URL] [-branch B] [-output file.json]
+ *   structurizr lock|unlock -id N -key K [-url URL] [-user U] [-agent A]
+ * pull/lock/unlock do not need a local workspace file. The API uses the key
+ * alone (upstream WorkspaceApiClient); a legacy -secret is accepted and ignored.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,23 +20,44 @@ const { FORMATS } = require('../src/core/exporters');
 const { loadWorkspaceFile } = require('../src/core/load');
 const { exportStaticSite } = require('../src/core/staticsite');
 const { findComponents } = require('../src/core/components');
-const { WorkspaceApi } = require('../src/core/api');
+const { WorkspaceApi, mergeLayoutInformation } = require('../src/core/api');
 const { toStructurizrJson } = require('../src/core/workspace');
 
 function load(file) {
   return loadWorkspaceFile(file);
 }
 
-function argValue(args, name) {
-  const i = args.indexOf(name);
-  return i !== -1 ? args[i + 1] : null;
+function argValue(args, ...names) {
+  for (const name of names) {
+    const i = args.indexOf(name);
+    if (i !== -1 && args[i + 1] !== undefined) return args[i + 1];
+  }
+  return null;
 }
 
-async function apiCommand(command, api, file, ws) {
+function makeApi(args) {
+  if (argValue(args, '-secret', '--secret') || process.env.STRUCTURIZR_API_SECRET) {
+    console.error('Poznámka: -secret / STRUCTURIZR_API_SECRET se nepoužívá, API se ověřuje pouze klíčem (-key).');
+  }
+  return new WorkspaceApi({
+    url: argValue(args, '-url', '--url') || process.env.STRUCTURIZR_API_URL || undefined,
+    workspaceId: argValue(args, '-id', '--id') || process.env.STRUCTURIZR_WORKSPACE_ID,
+    apiKey: argValue(args, '-key', '--key') || process.env.STRUCTURIZR_API_KEY,
+    branch: argValue(args, '-branch', '--branch') || null,
+    user: argValue(args, '-user', '--user') || process.env.STRUCTURIZR_API_USER || null,
+    agent: argValue(args, '-agent', '--agent') || undefined,
+    mergeFromRemote: !(args.includes('-no-merge') || args.includes('--no-merge')),
+  });
+}
+
+async function apiCommand(command, api, file, ws, args) {
   if (command === 'push') { await api.putWorkspace(toStructurizrJson(ws)); console.log('Workspace nahrán.'); }
   else if (command === 'pull') {
     const remote = await api.getWorkspace();
-    const output = file.endsWith('.json') ? file : 'workspace.json';
+    const output = argValue(args, '-output', '--output')
+      || (file && file.toLowerCase().endsWith('.json') ? file : 'workspace.json');
+    const dir = path.dirname(path.resolve(output));
+    fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(output, JSON.stringify(remote, null, 2) + '\n');
     console.log(`Workspace stažen do ${output}.`);
   }
@@ -39,17 +66,51 @@ async function apiCommand(command, api, file, ws) {
   return 0;
 }
 
+const HELP = [
+  'Použití:',
+  '  structurizr <validate|inspect|list> <soubor.dsl|soubor.json>',
+  '  structurizr export <soubor.dsl|soubor.json> [-format mermaid|plantuml|dot|svg|json|dsl|staticsite] [-output adresář]',
+  '  structurizr merge <soubor.dsl> <jiný.json> [-output soubor.json]',
+  '  structurizr components <adresář>',
+  '  structurizr push <soubor.dsl> -id N -key K [-url URL] [-branch B] [-user U] [-no-merge]',
+  '  structurizr pull [výstup.json] -id N -key K [-url URL] [-branch B] [-output soubor.json]',
+  '  structurizr lock|unlock -id N -key K [-url URL] [-user U] [-agent A]',
+].join('\n');
+
 async function main(argv) {
-  const [command, file, ...rest] = argv;
-  if (!command || !file || command === 'help' || command === '--help') {
-    console.log('Použití: structurizr <validate|inspect|export|list|merge|push|pull|lock|unlock|components> <soubor.dsl|adresář> [-format …|staticsite] [-output adresář] [-id N -key K -secret S -url URL -branch B]');
+  const command = argv[0];
+  if (!command || command === 'help' || command === '--help' || command === '-h') {
+    console.log(HELP);
     return command ? 0 : 1;
+  }
+  // pull/lock/unlock act on the remote workspace only: the positional
+  // argument (output file for pull) is optional and flags may come first.
+  const remoteOnly = ['pull', 'lock', 'unlock'].includes(command);
+  let file = null;
+  let rest;
+  if (argv[1] && !argv[1].startsWith('-')) {
+    file = argv[1];
+    rest = argv.slice(2);
+  } else {
+    rest = argv.slice(1);
+  }
+  if (!file && !remoteOnly) {
+    console.error(HELP);
+    return 1;
   }
   if (command === 'components') {
     const found = findComponents(file);
     for (const c of found.components) console.log(`${c.id}\t${c.name}\t${c.technology}\t${c.file}`);
     for (const r of found.relationships) console.log(`${r.source} -> ${r.destination}`);
     return 0;
+  }
+  if (remoteOnly) {
+    return apiCommand(command, makeApi(rest), file, null, rest);
+  }
+  if (command === 'push') {
+    const ws = load(file);
+    for (const w of ws.warnings) console.error(`VAROVÁNÍ (řádek ${w.line}): ${w.message}`);
+    return apiCommand(command, makeApi(rest), file, ws, rest);
   }
   const ws = load(file);
   for (const w of ws.warnings) console.error(`VAROVÁNÍ (řádek ${w.line}): ${w.message}`);
@@ -77,55 +138,40 @@ async function main(argv) {
     for (const v of ws.views) console.log(`${v.key}\t${v.type}\t${v.title}`);
     return 0;
   }
-  if (['push', 'pull', 'lock', 'unlock'].includes(command)) {
-    const api = new WorkspaceApi({
-      url: argValue(rest, '-url') || process.env.STRUCTURIZR_API_URL || undefined,
-      workspaceId: argValue(rest, '-id') || process.env.STRUCTURIZR_WORKSPACE_ID,
-      apiKey: argValue(rest, '-key') || process.env.STRUCTURIZR_API_KEY,
-      apiSecret: argValue(rest, '-secret') || process.env.STRUCTURIZR_API_SECRET,
-      branch: argValue(rest, '-branch') || null,
-    });
-    return apiCommand(command, api, file, ws);
-  }
   if (command === 'merge') {
-    // Merge layout (x/y) from a Structurizr JSON into this workspace export.
-    const other = JSON.parse(fs.readFileSync(rest[0], 'utf8'));
+    // Merge layout (x/y, relationship routing, view settings, animations)
+    // from a Structurizr JSON into this workspace export.
+    let otherFile = null;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '-output' || rest[i] === '--output') { i++; continue; }
+      if (!rest[i].startsWith('-')) { otherFile = rest[i]; break; }
+    }
+    if (!otherFile) { console.error('merge: chybí soubor JSON, ze kterého se má layout převzít'); return 1; }
+    const other = JSON.parse(fs.readFileSync(otherFile, 'utf8'));
     const json = toStructurizrJson(ws);
-    const positions = new Map();
-    for (const section of Object.values(other.views || {})) {
-      if (!Array.isArray(section)) continue;
-      for (const view of section) for (const el of view.elements || []) {
-        if (el.x !== undefined) positions.set(`${view.key}:${el.id}`, { x: el.x, y: el.y });
-      }
-    }
-    let merged = 0;
-    for (const section of Object.values(json.views || {})) {
-      if (!Array.isArray(section)) continue;
-      for (const view of section) for (const el of view.elements || []) {
-        const pos = positions.get(`${view.key}:${el.id}`);
-        if (pos) { el.x = pos.x; el.y = pos.y; merged++; }
-      }
-    }
-    const output = argValue(rest, '-output') || 'workspace-merged.json';
+    const stats = mergeLayoutInformation(json, other);
+    const output = argValue(rest, '-output', '--output') || 'workspace-merged.json';
     fs.writeFileSync(output, JSON.stringify(json, null, 2) + '\n');
-    console.log(`${output}: sloučeno ${merged} pozic`);
+    console.log(`${output}: sloučeno ${stats.elements} pozic, ${stats.relationships} vztahů, ` +
+      `${stats.animations} kroků animace (${stats.views} pohledů)`);
     return 0;
   }
   if (command === 'export') {
-    const formatName = (argValue(rest, '-format') || argValue(rest, '--format') || 'mermaid').toLowerCase();
+    const formatName = (argValue(rest, '-format', '--format') || 'mermaid').toLowerCase();
     if (formatName === 'staticsite' || formatName === 'static-site') {
-      const outputDir = argValue(rest, '-output') || argValue(rest, '--output') || 'static-site';
+      const outputDir = argValue(rest, '-output', '--output') || 'static-site';
       for (const f of await exportStaticSite(ws, outputDir)) console.log(path.join(outputDir, f));
       return 0;
     }
     const format = FORMATS[formatName];
     if (!format) { console.error(`Neznámý formát: ${formatName}`); return 1; }
-    const outputDir = argValue(rest, '-output') || argValue(rest, '--output');
-    const base = path.basename(file).replace(/\.dsl$/i, '');
+    const outputDir = argValue(rest, '-output', '--output');
+    const base = path.basename(file).replace(/\.(dsl|json)$/i, '');
     const outputs = [];
     if (format.perView) {
       for (const v of ws.views) {
-        outputs.push({ name: `${base}-${v.key}.${format.ext}`, content: await format.fn(ws, v) });
+        const viewPart = String(v.key).replace(/[^A-Za-z0-9._-]/g, '_');
+        outputs.push({ name: `${base}-${viewPart}.${format.ext}`, content: await format.fn(ws, v) });
       }
     } else {
       outputs.push({ name: `${base}.${format.ext}`, content: await format.fn(ws) });

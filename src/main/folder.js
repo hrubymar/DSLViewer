@@ -13,19 +13,52 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.github', 'target', 
 const MAX_DEPTH = 6;
 const MAX_FILES = 500;
 
-function findDslFiles(root) {
+function findDslFilesInternal(root) {
   const found = [];
+  let truncated = false;
+  // Symlinks are followed only when their real target stays inside the
+  // opened root, and each real directory is visited once (no cycles).
+  let realRoot = null;
+  try { realRoot = fs.realpathSync(root); } catch {}
+  const insideRoot = (real) => !!realRoot && (real === realRoot ||
+    real.startsWith(realRoot + path.sep));
+  const visitedDirs = new Set(realRoot ? [realRoot] : []);
+  const isDslName = (name) => name.toLowerCase().endsWith('.dsl') ||
+    name.toLowerCase() === 'workspace.json';
   const walk = (dir, depth) => {
-    if (depth > MAX_DEPTH || found.length >= MAX_FILES) return;
+    if (depth > MAX_DEPTH) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
+    // real directories before symlinked ones, so a directory reachable
+    // both ways is listed under its real path
+    entries.sort((a, b) => (a.isSymbolicLink() ? 1 : 0) - (b.isSymbolicLink() ? 1 : 0) ||
+      a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (found.length >= MAX_FILES) return;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (entry.isSymbolicLink()) {
+        let real = null, stat = null;
+        try { real = fs.realpathSync(full); stat = fs.statSync(full); } catch { continue; }
+        if (!insideRoot(real)) continue; // never escape the opened folder
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
+        if (isDir) {
+          if (visitedDirs.has(real)) continue;
+          visitedDirs.add(real);
+        }
+      } else if (isDir) {
+        let real = null;
+        try { real = fs.realpathSync(full); } catch {}
+        if (real) {
+          if (visitedDirs.has(real)) continue;
+          visitedDirs.add(real);
+        }
+      }
+      if (isDir) {
         if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) walk(full, depth + 1);
-      } else if (entry.isFile() && (entry.name.toLowerCase().endsWith('.dsl') || entry.name.toLowerCase() === 'workspace.json')) {
+      } else if (isFile && isDslName(entry.name)) {
+        if (found.length >= MAX_FILES) { truncated = true; return; }
         found.push(full);
       }
     }
@@ -39,7 +72,11 @@ function findDslFiles(root) {
     const bWs = path.basename(b).toLowerCase() === 'workspace.dsl' ? 0 : 1;
     return aWs - bWs || a.localeCompare(b);
   });
-  return found;
+  return { files: found, truncated, limit: MAX_FILES };
+}
+
+function findDslFiles(root) {
+  return findDslFilesInternal(root).files;
 }
 
 /**
@@ -49,16 +86,23 @@ function findDslFiles(root) {
  * and per-file results cached by mtime+size so rescans are cheap.
  */
 const scanCache = new Map();
+const MAX_CACHE_ENTRIES = 1000;
 
 async function scanFolder(root) {
-  const paths = findDslFiles(root);
+  const { files: paths, truncated, limit } = findDslFilesInternal(root);
   const files = [];
   for (let i = 0; i < paths.length; i++) {
     const filePath = paths[i];
     let stat = null;
     try { stat = fs.statSync(filePath); } catch {}
-    const cacheKey = stat ? `${filePath}:${stat.mtimeMs}:${stat.size}` : null;
+    // Key includes the root: relativePath/directory in the cached entry
+    // are root-relative, so the same file under another root differs.
+    const cacheKey = stat ? `${root}\0${filePath}:${stat.mtimeMs}:${stat.size}` : null;
     let entry = cacheKey ? scanCache.get(cacheKey) : null;
+    if (entry && cacheKey) { // LRU touch
+      scanCache.delete(cacheKey);
+      scanCache.set(cacheKey, entry);
+    }
     if (!entry) {
       const relativePath = path.relative(root, filePath);
       entry = {
@@ -80,7 +124,12 @@ async function scanFolder(root) {
       } catch (e) {
         entry.error = e.message;
       }
-      if (cacheKey) scanCache.set(cacheKey, entry);
+      if (cacheKey) {
+        scanCache.set(cacheKey, entry);
+        while (scanCache.size > MAX_CACHE_ENTRIES) {
+          scanCache.delete(scanCache.keys().next().value);
+        }
+      }
     }
     files.push({ ...entry, includedBy: [] });
     if (i % 20 === 19) await new Promise(r => setImmediate(r));
@@ -108,7 +157,7 @@ async function scanFolder(root) {
     delete file.source;
     file.isFragment = file.includedBy.length > 0 && file.views.length === 0;
   }
-  return { root, files };
+  return { root, files, truncated, limit };
 }
 
 function isInsideFolder(root, filePath) {
@@ -120,4 +169,4 @@ function isInsideFolder(root, filePath) {
     !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-module.exports = { findDslFiles, scanFolder, isInsideFolder };
+module.exports = { findDslFiles, scanFolder, isInsideFolder, MAX_FILES };

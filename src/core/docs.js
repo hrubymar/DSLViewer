@@ -1,14 +1,21 @@
 'use strict';
 /**
- * Documentation and ADR import (phase 4), matching the Java
- * DefaultDocumentationImporter / AdrToolsDecisionImporter behaviour:
- * a directory of Markdown files becomes ordered documentation sections,
- * numbered ADR files become decisions with status.
+ * Documentation and ADR import, matching the Java
+ * DefaultDocumentationImporter behaviour: non-recursive by default
+ * (RecursiveDefaultDocumentationImporter recurses), Markdown and
+ * AsciiDoc files become ordered documentation sections, numbered ADR
+ * files become decisions with status.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 
-function markdownFiles(target) {
+const DOC_EXTENSIONS = /\.(md|markdown|adoc|asciidoc)$/i;
+
+function isAsciiDoc(filePath) {
+  return /\.(adoc|asciidoc)$/i.test(filePath);
+}
+
+function documentationFiles(target, recursive) {
   const stat = fs.statSync(target);
   if (!stat.isDirectory()) return [target];
   const files = [];
@@ -18,18 +25,26 @@ function markdownFiles(target) {
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (/\.md$/i.test(entry.name)) files.push(full);
+      if (entry.isDirectory()) {
+        if (recursive) walk(full);
+      } else if (DOC_EXTENSIONS.test(entry.name)) files.push(full);
     }
   };
   walk(target);
   return files;
 }
 
+function markdownFiles(target) {
+  return documentationFiles(target, true).filter(f => !isAsciiDoc(f));
+}
+
 function titleOf(content, filePath) {
-  const heading = content.match(/^#\s+(.+)$/m);
+  const heading = isAsciiDoc(filePath)
+    ? content.match(/^=\s+(.+)$/m)
+    : content.match(/^#\s+(.+)$/m);
   if (heading) return heading[1].trim();
-  return path.basename(filePath).replace(/\.md$/i, '').replace(/^\d+[-_ ]*/, '').replace(/[-_]/g, ' ');
+  return path.basename(filePath)
+    .replace(DOC_EXTENSIONS, '').replace(/^\d+[-_ ]*/, '').replace(/[-_]/g, ' ');
 }
 
 function orderOf(filePath, fallback) {
@@ -37,36 +52,50 @@ function orderOf(filePath, fallback) {
   return match ? Number(match[1]) : fallback;
 }
 
-/** !docs <path>: sections from Markdown files. */
+/**
+ * Exclude patterns: exact file name, a regex that fully matches the
+ * file name (upstream), or a simple glob as a fallback.
+ */
 function excluded(filePath, excludes) {
   const name = path.basename(filePath);
   return (excludes || []).some(pattern => {
-    const regex = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
-    return regex.test(name);
+    if (pattern === name) return true;
+    try {
+      if (new RegExp(`^(?:${pattern})$`).test(name)) return true;
+    } catch { /* not a valid regex: fall through to glob */ }
+    const glob = new RegExp('^' + pattern
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+    return glob.test(name);
   });
 }
 
-function importDocumentation(target, excludes) {
-  const sections = markdownFiles(target).filter(f => !excluded(f, excludes)).map((filePath, index) => {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return {
-      order: orderOf(filePath, index + 1),
-      title: titleOf(content, filePath),
-      format: 'Markdown',
-      content,
-    };
-  });
+/** !docs <path> [type]: sections from Markdown/AsciiDoc files. */
+function importDocumentation(target, excludes, type) {
+  const recursive = /recursive/i.test(String(type || ''));
+  const sections = documentationFiles(target, recursive)
+    .filter(f => !excluded(f, excludes))
+    .map((filePath, index) => {
+      const content = fs.readFileSync(filePath, 'utf8');
+      return {
+        order: orderOf(filePath, index + 1),
+        title: titleOf(content, filePath),
+        format: isAsciiDoc(filePath) ? 'AsciiDoc' : 'Markdown',
+        content,
+      };
+    });
   sections.sort((a, b) => a.order - b.order);
   return { sections, images: [] };
 }
 
-/** !decisions <path> [adrtools|madr|log4brains]: ADR Markdown files. */
+/** !decisions <path> [adrtools|madr|log4brains]: ADR files. */
 function importDecisions(target, type, excludes) {
-  const decisions = markdownFiles(target).filter(f => !excluded(f, excludes))
+  const decisions = documentationFiles(target, true)
+    .filter(f => !excluded(f, excludes))
     .filter(f => /^\d+/.test(path.basename(f)) || /adr/i.test(path.basename(f)))
     .map((filePath, index) => {
       const content = fs.readFileSync(filePath, 'utf8');
       const statusMatch = content.match(/^#{1,3}\s*Status\s*\n+\s*([A-Za-z][\w ]*)/im) ||
+        content.match(/^={1,3}\s*Status\s*\n+\s*([A-Za-z][\w ]*)/im) ||
         content.match(/\*\*Status\*\*[: ]+([A-Za-z][\w ]*)/i) ||
         content.match(/^status:\s*"?([\w ]+)"?/im);
       const dateMatch = content.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
@@ -76,7 +105,7 @@ function importDecisions(target, type, excludes) {
         title: titleOf(content, filePath).replace(/^\d+[.)]\s*/, ''),
         status: statusMatch ? statusMatch[1].trim() : 'Proposed',
         date: dateMatch ? dateMatch[1] : null,
-        format: 'Markdown',
+        format: isAsciiDoc(filePath) ? 'AsciiDoc' : 'Markdown',
         content,
       };
     });
@@ -84,4 +113,4 @@ function importDecisions(target, type, excludes) {
   return decisions;
 }
 
-module.exports = { importDocumentation, importDecisions, markdownFiles };
+module.exports = { importDocumentation, importDecisions, markdownFiles, documentationFiles };

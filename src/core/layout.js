@@ -4,7 +4,8 @@
  *  in autolayout.js remains only as a fallback if ELK fails. */
 
 const { layeredLayout } = require('./autolayout');
-const { themeStyles } = require('./themes');
+const themesModule = require('./themes');
+const { themeStyles } = themesModule;
 const { esc } = require('./text');
 
 function safeColor(value, fallback) {
@@ -28,14 +29,52 @@ const TYPE_COLORS = {
   'Custom Element': '#6c757d',
 };
 
+const STYLE_ALIASES = {
+  strokewidth: 'strokeWidth', fontsize: 'fontSize', colour: 'color',
+};
+function normalizeStyle(style) {
+  const out = {};
+  for (const [k, v] of Object.entries(style || {})) {
+    out[STYLE_ALIASES[k.toLowerCase()] || k] = v;
+  }
+  return out;
+}
+function themeElementStyles(workspace) {
+  const out = [];
+  for (const theme of workspace.themes || []) {
+    const styles = themeStyles(theme);
+    if (Array.isArray(styles)) out.push(...styles);
+    else if (styles && styles.elements) out.push(...styles.elements);
+  }
+  return out;
+}
+function themeRelationshipStyles(workspace) {
+  const out = [];
+  for (const theme of workspace.themes || []) {
+    const styles = themeStyles(theme);
+    if (styles && !Array.isArray(styles) && styles.relationships) {
+      out.push(...styles.relationships);
+    }
+    const key = themesModule.normalizeThemeName
+      ? themesModule.normalizeThemeName(theme) : null;
+    const entry = key && themesModule.THEMES ? themesModule.THEMES[key] : null;
+    if (entry && entry.relationships) out.push(...entry.relationships);
+  }
+  return out;
+}
+function clampOpacity(value, fallback = 1) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback;
+}
+
 function styleFor(workspace, element) {
   let background = TYPE_COLORS[element.type] || '#1168bd';
   let color = element.type.includes('Deployment') || element.type === 'Infrastructure Node' ? '#000000' : '#ffffff';
   let shape = element.type === 'Person' ? 'Person' : 'RoundedBox';
   let width = NODE_W, height = NODE_H, fontSize = 15, border = null, stroke = null;
-  const themeElementStyles = (workspace.views && workspace.themes)
-    ? workspace.themes.flatMap(t => themeStyles(t)) : [];
-  for (const style of [...themeElementStyles, ...workspace.styles.elements]) {
+  let opacity = 1, strokeWidth = 1, metadata = true, showDescription = true, icon = null;
+  for (const rawStyle of [...themeElementStyles(workspace), ...workspace.styles.elements]) {
+    const style = normalizeStyle(rawStyle);
     if (!element.tags.includes(style.tag)) continue;
     if (style.background) background = safeColor(style.background, background);
     if (style.color) color = safeColor(style.color, color);
@@ -45,19 +84,33 @@ function styleFor(workspace, element) {
     if (style.fontSize) fontSize = Number(style.fontSize) || fontSize;
     if (style.border) border = style.border;
     if (style.stroke) stroke = safeColor(style.stroke, stroke);
+    if (style.strokeWidth !== undefined) strokeWidth = Number(style.strokeWidth) || strokeWidth;
+    if (style.opacity !== undefined) opacity = clampOpacity(style.opacity, opacity);
+    if (style.metadata !== undefined) metadata = style.metadata !== false && style.metadata !== 'false';
+    if (style.description !== undefined) {
+      showDescription = style.description !== false && style.description !== 'false';
+    }
+    if (style.icon) icon = style.icon;
   }
-  return { background, color, shape, width, height, fontSize, border, stroke };
+  return { background, color, shape, width, height, fontSize, border, stroke,
+    opacity, strokeWidth, metadata, showDescription, icon };
 }
 
 function relationshipStyleFor(workspace, rel) {
-  let color = '#707070', thickness = 2, dashed = false;
-  for (const style of workspace.styles.relationships) {
+  let color = '#707070', thickness = 2, dashed = false, opacity = 1, fontSize = 11.5;
+  for (const rawStyle of [...themeRelationshipStyles(workspace),
+    ...workspace.styles.relationships]) {
+    const style = normalizeStyle(rawStyle);
     if (!rel.tags.includes(style.tag)) continue;
     if (style.color) color = safeColor(style.color, color);
     if (style.thickness) thickness = Number(style.thickness) || thickness;
+    if (style.width) thickness = Number(style.width) || thickness;
     if (style.style) dashed = /dashed/i.test(style.style);
+    if (style.dashed !== undefined) dashed = style.dashed === true || style.dashed === 'true';
+    if (style.opacity !== undefined) opacity = clampOpacity(style.opacity, opacity);
+    if (style.fontSize) fontSize = Number(style.fontSize) || fontSize;
   }
-  return { color, thickness, dashed };
+  return { color, thickness, dashed, opacity, fontSize };
 }
 
 /**
@@ -395,28 +448,36 @@ function nodeSvg(workspace, element, pos) {
   const typeLabel = element.technology
     ? `[${element.type}: ${element.technology}]` : `[${element.type}]`;
   const nameLines = wrap(element.name, element.type === 'Person' ? 20 : 24);
-  const descLines = wrap(element.description, 34).slice(0, 3);
+  const descLines = st.showDescription ? wrap(element.description, 34).slice(0, 3) : [];
   const cx = x + w / 2;
   let shape = '';
   if (st.shape === 'Person') {
-    shape = `<circle cx="${cx}" cy="${y + 24}" r="17" fill="${st.background}"/>
-      <path d="M ${x + 4} ${y + h} L ${x + 4} ${y + 66} Q ${cx} ${y + 40} ${x + w - 4} ${y + 66} L ${x + w - 4} ${y + h} Z" fill="${st.background}"/>`;
+    shape = `<circle cx="${cx}" cy="${y + 24}" r="17" fill="${st.background}" stroke="${st.stroke || 'none'}" stroke-width="${st.strokeWidth}"/>
+      <path d="M ${x + 4} ${y + h} L ${x + 4} ${y + 66} Q ${cx} ${y + 40} ${x + w - 4} ${y + 66} L ${x + w - 4} ${y + h} Z" fill="${st.background}" stroke="${st.stroke || 'none'}" stroke-width="${st.strokeWidth}"/>`;
   } else if (/cylinder|database/i.test(st.shape) || element.tags.includes('Database')) {
-    shape = `<path d="M ${x} ${y + 16} A ${w / 2} 16 0 0 1 ${x + w} ${y + 16} L ${x + w} ${y + h - 16} A ${w / 2} 16 0 0 1 ${x} ${y + h - 16} Z" fill="${st.background}" stroke="${st.stroke || 'none'}"/>
-      <ellipse cx="${cx}" cy="${y + 16}" rx="${w / 2}" ry="16" fill="${st.background}" stroke="rgba(0,0,0,0.25)"/>`;
+    shape = `<path d="M ${x} ${y + 16} A ${w / 2} 16 0 0 1 ${x + w} ${y + 16} L ${x + w} ${y + h - 16} A ${w / 2} 16 0 0 1 ${x} ${y + h - 16} Z" fill="${st.background}" stroke="${st.stroke || 'none'}" stroke-width="${st.strokeWidth}"/>
+      <ellipse cx="${cx}" cy="${y + 16}" rx="${w / 2}" ry="16" fill="${st.background}" stroke="rgba(0,0,0,0.25)" stroke-width="${st.strokeWidth}"/>`;
   } else {
     const rx = /box/i.test(st.shape) && !/rounded/i.test(st.shape) ? 2 : 14;
     const dash = st.border && /dashed/i.test(st.border) ? ' stroke-dasharray="6 4"' : '';
-    shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${st.background}" stroke="${st.stroke || 'rgba(0,0,0,0.2)'}"${dash}/>`;
+    shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${st.background}" stroke="${st.stroke || 'rgba(0,0,0,0.2)'}" stroke-width="${st.strokeWidth}"${dash}/>`;
   }
   const textTop = st.shape === 'Person' ? y + 66 : y + 30;
   let ty = textTop;
   const texts = [];
-  for (const line of nameLines) { texts.push(`<text x="${cx}" y="${ty}" class="node-name" fill="${st.color}">${esc(line)}</text>`); ty += 19; }
-  texts.push(`<text x="${cx}" y="${ty + 2}" class="node-type" fill="${st.color}">${esc(typeLabel)}</text>`);
-  ty += 22;
-  for (const line of descLines) { texts.push(`<text x="${cx}" y="${ty}" class="node-desc" fill="${st.color}">${esc(line)}</text>`); ty += 15; }
-  return `<g class="node" data-id="${esc(element.id)}" data-x="${x}" data-y="${y}">${shape}${iconSvg(element, x + 22, y + 22, st.color)}${texts.join('')}</g>`;
+  for (const line of nameLines) {
+    texts.push(`<text x="${cx}" y="${ty}" class="node-name" font-size="${st.fontSize + 1}" fill="${st.color}">${esc(line)}</text>`);
+    ty += Math.max(19, st.fontSize + 4);
+  }
+  if (st.metadata) {
+    texts.push(`<text x="${cx}" y="${ty + 2}" class="node-type" fill="${st.color}">${esc(typeLabel)}</text>`);
+    ty += 22;
+  }
+  for (const line of descLines) {
+    texts.push(`<text x="${cx}" y="${ty}" class="node-desc" font-size="${Math.max(9, st.fontSize - 3)}" fill="${st.color}">${esc(line)}</text>`);
+    ty += 15;
+  }
+  return `<g class="node" data-id="${esc(element.id)}" data-x="${x}" data-y="${y}" opacity="${st.opacity}">${shape}${iconSvg(element, x + 22, y + 22, st.color)}${texts.join('')}</g>`;
 }
 
 /**
@@ -661,13 +722,13 @@ async function renderSvg(workspace, view, resolved, manualPositions) {
   for (const { rel, points, labelRect } of edges) {
     const st = relationshipStyleFor(workspace, rel);
     const shifted = points.map(shift);
-    parts.push(`<path class="edge" data-id="${esc(rel.id)}" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}" d="${roundedPath(shifted)}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}"${st.dashed || rel.tags?.includes('Containment') ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
+    parts.push(`<path class="edge" data-id="${esc(rel.id)}" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}" d="${roundedPath(shifted)}" fill="none" stroke="${st.color}" stroke-width="${st.thickness}" opacity="${st.opacity}"${st.dashed || rel.tags?.includes('Containment') ? ' stroke-dasharray="6 4"' : ''} marker-end="url(#arrow)"/>`);
     if (labelRect) {
       const r = { ...labelRect, x: labelRect.x + shiftX, y: labelRect.y + shiftY };
       const cx = r.x + r.width / 2;
       labelParts.push(`<g class="edge-label" data-source="${esc(rel.sourceId)}" data-destination="${esc(rel.destinationId)}"><rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" rx="4" fill="#ffffff" opacity="0.88"/>`);
       r.lines.forEach((line, i) => {
-        labelParts.push(`<text x="${cx}" y="${r.y + 15 + i * 14}" class="rel-label">${esc(line)}</text>`);
+        labelParts.push(`<text x="${cx}" y="${r.y + 15 + i * 14}" class="rel-label" font-size="${st.fontSize}" opacity="${st.opacity}">${esc(line)}</text>`);
       });
       if (rel.technology) {
         labelParts.push(`<text x="${cx}" y="${r.y + r.height - 5}" class="rel-tech">[${esc(rel.technology)}]</text>`);
@@ -684,4 +745,4 @@ async function renderSvg(workspace, view, resolved, manualPositions) {
   return parts.join('\n');
 }
 
-module.exports = { layoutView, renderSvg, styleFor, labelMetrics, NODE_W, NODE_H };
+module.exports = { layoutView, renderSvg, styleFor, relationshipStyleFor, labelMetrics, NODE_W, NODE_H };

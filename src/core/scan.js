@@ -5,6 +5,12 @@
  * handle, work in progress). Finds element definitions, relationships
  * and views by pattern so the panel subfolders are never empty just
  * because validation found nothing.
+ *
+ * Comments (//, block comments and #) are blanked out before scanning
+ * so commented-out definitions never appear. Element ids are qualified
+ * with their brace-nesting parents (sys.app vs other.app) so duplicate
+ * short ids under different parents stay distinct, matching the real
+ * parser's hierarchical ids.
  */
 const ELEMENT_TYPES = [
   'person', 'softwareSystem', 'container', 'component', 'customElement',
@@ -15,68 +21,183 @@ const VIEW_TYPES = [
   'systemLandscape', 'systemContext', 'container', 'component',
   'deployment', 'dynamic', 'filtered', 'custom', 'image',
 ];
+// Blocks whose contents are not model element definitions.
+const SKIP_BLOCKS = ['archetypes', 'styles', 'configuration', 'branding', 'terminology', 'properties', 'perspectives'];
+
+/** Blank out comments, preserving offsets/newlines and string contents. */
+function stripComments(text) {
+  const out = text.split('');
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"' && text[i] !== '\n') {
+        if (text[i] === '\\') i++;
+        i++;
+      }
+      i++;
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') out[i++] = ' ';
+    } else if (ch === '/' && text[i + 1] === '*') {
+      out[i] = ' '; out[i + 1] = ' '; i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        if (text[i] !== '\n') out[i] = ' ';
+        i++;
+      }
+      if (i < text.length) { out[i] = ' '; out[i + 1] = ' '; i += 2; }
+    } else if (ch === '#') {
+      while (i < text.length && text[i] !== '\n') out[i++] = ' ';
+    } else {
+      i++;
+    }
+  }
+  return out.join('');
+}
 
 function scanDslSource(source) {
-  const text = String(source || '');
+  const text = stripComments(String(source || ''));
   const elements = [];
-  const seen = new Set();
+  const byQualified = new Map();
+  const views = [];
+  const includes = [];
   const typeAlt = ELEMENT_TYPES.join('|');
-  // id = type "Name"  |  id = type Name
   const defRe = new RegExp(
-    `\\b([A-Za-z_][\\w.-]*)\\s*=\\s*(${typeAlt})\\b\\s*(?:"([^"]*)"|([A-Za-z_][\\w.-]*))?`, 'gim');
-  for (const m of text.matchAll(defRe)) {
-    const [, id, type, quoted, bare] = m;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    elements.push({ id, name: quoted || bare || id, type, parentId: null, scanned: true });
-  }
-  // anonymous: type "Name" {  (no id assignment)
-  const anonRe = new RegExp(
-    `^\\s*(${typeAlt})\\s+"([^"]+)"`, 'gim');
-  for (const m of text.matchAll(anonRe)) {
-    const [, type, name] = m;
-    const id = `~${name}`;
-    if (seen.has(id) || elements.some(e => e.name === name)) continue;
-    seen.add(id);
-    elements.push({ id, name, type, parentId: null, scanned: true });
-  }
-  const relationships = [];
-  const relRe = /^\s*([A-Za-z_][\w.-]*)\s*->\s*([A-Za-z_][\w.-]*)\s*(?:"([^"]*)")?/gim;
-  let i = 0;
-  for (const m of text.matchAll(relRe)) {
-    relationships.push({
-      id: `scan-rel-${i++}`, sourceId: m[1], destinationId: m[2],
-      description: m[3] || '', scanned: true,
-    });
-    // referenced endpoints that were never defined still belong in Objekty
-    for (const endpoint of [m[1], m[2]]) {
-      if (!seen.has(endpoint)) {
-        seen.add(endpoint);
-        elements.push({ id: endpoint, name: endpoint, type: 'odkaz', parentId: null, scanned: true });
+    `([A-Za-z_][\\w-]*)\\s*=\\s*(${typeAlt})\\b\\s*(?:"([^"]*)"|([A-Za-z_][\\w.-]*))?`, 'gi');
+  const anonRe = new RegExp(`(^|[\\s{;])(${typeAlt})\\s+"([^"]+)"`, 'gi');
+  const viewRe = new RegExp(`\\b(${VIEW_TYPES.join('|')})\\b([^{}\\n]*)\\{`, 'gi');
+  const blockRe = new RegExp(`\\b(views|${SKIP_BLOCKS.join('|')})\\s*\\{`, 'gi');
+
+  // Brace-nesting stack: qualified element id, 'views', 'skip' or null.
+  const stack = [];
+  let pendingId = null; // definition waiting for its opening brace
+  let vi = 0;
+  const inBlock = (kind) => stack.includes(kind);
+  const parentQualified = () => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i] && stack[i] !== 'views' && stack[i] !== 'skip') return stack[i];
+    }
+    return null;
+  };
+  const addElement = (shortId, name, type) => {
+    const parentId = parentQualified();
+    const id = parentId ? `${parentId}.${shortId}` : shortId;
+    if (!byQualified.has(id)) {
+      const el = { id, name: name || shortId, type, parentId, scanned: true };
+      byQualified.set(id, el);
+      elements.push(el);
+    }
+    return id;
+  };
+
+  for (const line of text.split('\n')) {
+    const include = line.match(/^\s*!include\s+(?:"([^"]+)"|(\S+))/i);
+    if (include) includes.push(include[1] || include[2]);
+
+    // Collect events on this line in source order: definitions, view
+    // starts, special blocks and braces (braces inside strings ignored).
+    const events = [];
+    const noStrings = line.replace(/"[^"]*"/g, (s) => ' '.repeat(s.length));
+    for (let i = 0; i < noStrings.length; i++) {
+      if (noStrings[i] === '{' || noStrings[i] === '}') {
+        events.push({ index: i, kind: noStrings[i] });
+      }
+    }
+    for (const m of line.matchAll(blockRe)) {
+      events.push({ index: m.index, kind: 'block', name: m[1].toLowerCase() });
+    }
+    for (const m of line.matchAll(defRe)) {
+      events.push({ index: m.index, kind: 'def', id: m[1], type: m[2], name: m[3] || m[4] || m[1] });
+    }
+    for (const m of line.matchAll(anonRe)) {
+      // `id = type "Name"` is a named definition, not an anonymous one
+      if (/=\s*$/.test(line.slice(0, m.index + m[1].length))) continue;
+      events.push({ index: m.index + m[1].length, kind: 'anon', type: m[2], name: m[3] });
+    }
+    for (const m of line.matchAll(viewRe)) {
+      events.push({ index: m.index, kind: 'view', type: m[1], args: m[2] });
+    }
+    events.sort((a, b) => a.index - b.index);
+
+    let pendingBlock = null;
+    for (const ev of events) {
+      if (ev.kind === 'block') {
+        pendingBlock = ev.name === 'views' ? 'views' : 'skip';
+        pendingId = null;
+      } else if (ev.kind === 'def') {
+        if (!inBlock('views') && !inBlock('skip') && !pendingBlock) {
+          pendingId = addElement(ev.id, ev.name, ev.type);
+        }
+      } else if (ev.kind === 'anon') {
+        if (!inBlock('views') && !inBlock('skip') && !pendingBlock) {
+          // qualify by parent so same-named elements under different
+          // parents stay distinct
+          pendingId = addElement(`~${ev.name}`, ev.name, ev.type);
+        }
+      } else if (ev.kind === 'view') {
+        if (inBlock('views')) {
+          const quoted = [...ev.args.matchAll(/"([^"]*)"/g)].map(x => x[1]);
+          const bare = ev.args.replace(/"[^"]*"/g, ' ').trim().split(/\s+/).filter(Boolean);
+          const lastBare = bare[bare.length - 1];
+          // DSL: <type> [scope] [key] [description] - first quoted
+          // string is the key, a second one the title/description
+          views.push({
+            key: quoted[0] || (lastBare && lastBare !== '*' && bare.length > 1 ? lastBare : `${ev.type.toLowerCase()}-${vi}`),
+            type: ev.type.toLowerCase(),
+            title: quoted[1] || quoted[0] || lastBare || ev.type,
+            scanned: true,
+          });
+          vi++;
+          pendingId = null;
+        }
+      } else if (ev.kind === '{') {
+        stack.push(pendingBlock || pendingId || null);
+        pendingBlock = null;
+        pendingId = null;
+      } else if (ev.kind === '}') {
+        stack.pop();
+        pendingId = null;
       }
     }
   }
-  const views = [];
-  const viewsAt = text.search(/^\s*views\s*\{/im);
-  let vi = 0;
-  for (const line of text.split('\n')) {
-    const m = line.match(new RegExp(`^\\s*(${VIEW_TYPES.join('|')})\\b(.*)\\{.*$`, 'i'));
-    if (!m) continue;
-    if ((m[1] === 'container' || m[1] === 'component') &&
-        (viewsAt === -1 || text.indexOf(line) < viewsAt)) continue;
-    const quoted = [...m[2].matchAll(/"([^"]*)"/g)].map(x => x[1]);
-    const bare = m[2].replace(/"[^"]*"/g, ' ').trim().split(/\s+/).filter(Boolean);
-    views.push({
-      key: bare[bare.length - 1] && bare[bare.length - 1] !== '*' ? bare[bare.length - 1] : `${m[1]}-${vi}`,
-      type: m[1].toLowerCase(),
-      title: quoted[quoted.length - 1] || bare[bare.length - 1] || m[1],
-      scanned: true,
-    });
-    vi++;
+
+  // Relationships: resolve short endpoints to qualified ids when the
+  // short id is defined exactly once; otherwise keep as written.
+  const shortCounts = new Map();
+  for (const e of elements) {
+    const short = e.id.split('.').pop();
+    shortCounts.set(short, (shortCounts.get(short) || 0) + 1);
   }
-  const includes = [...text.matchAll(/^\s*!include\s+(?:"([^"]+)"|(\S+))/gim)]
-    .map(m => m[1] || m[2]);
+  const resolveEndpoint = (endpoint) => {
+    if (byQualified.has(endpoint)) return endpoint;
+    if (shortCounts.get(endpoint) === 1) {
+      return elements.find(e => e.id.split('.').pop() === endpoint).id;
+    }
+    return endpoint;
+  };
+  const relationships = [];
+  const relRe = /\b([A-Za-z_][\w.-]*)\s*->\s*([A-Za-z_][\w.-]*)\s*(?:"([^"]*)")?/g;
+  let i = 0;
+  for (const m of text.matchAll(relRe)) {
+    // `include a -> b` / `exclude a -> b` in a view is not a relationship
+    const lineStart = text.lastIndexOf('\n', m.index) + 1;
+    if (/\b(include|exclude)\b[^}]*$/.test(text.slice(lineStart, m.index))) continue;
+    const sourceId = resolveEndpoint(m[1]);
+    const destinationId = resolveEndpoint(m[2]);
+    relationships.push({
+      id: `scan-rel-${i++}`, sourceId, destinationId,
+      description: m[3] || '', scanned: true,
+    });
+    // referenced endpoints that were never defined still belong in Objects
+    for (const endpoint of [sourceId, destinationId]) {
+      if (!byQualified.has(endpoint)) {
+        const el = { id: endpoint, name: endpoint, type: 'reference', parentId: null, scanned: true };
+        byQualified.set(endpoint, el);
+        elements.push(el);
+      }
+    }
+  }
   return { elements, relationships, views, includes };
 }
 
-module.exports = { scanDslSource };
+module.exports = { scanDslSource, stripComments };

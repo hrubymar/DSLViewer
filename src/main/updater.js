@@ -25,8 +25,25 @@ function compareVersions(a, b) {
   return 0;
 }
 
+const ARCH_ALIASES = {
+  x64: ['x64', 'amd64', 'x86_64', 'x86-64', 'intel'],
+  arm64: ['arm64', 'aarch64', 'apple-silicon', 'silicon'],
+  ia32: ['ia32', 'x86', 'i386', 'i686'],
+  arm: ['armv7', 'armhf'],
+};
+function archTokensIn(name) {
+  const lower = name.toLowerCase();
+  const found = [];
+  for (const [arch, aliases] of Object.entries(ARCH_ALIASES)) {
+    // x86 alone must not match x86_64 (that is x64)
+    if (aliases.some(a => a === 'x86'
+      ? /(^|[^0-9a-z])x86(?![_\-]?64)/.test(lower)
+      : lower.includes(a))) found.push(arch);
+  }
+  return found;
+}
 function pickAsset(assets, platform, arch) {
-  const list = (assets || []).filter(a => a && a.browser_download_url);
+  const list = (assets || []).filter(a => a && a.browser_download_url && a.name);
   const byExt = (ext) => list.filter(a => a.name.toLowerCase().endsWith(ext));
   let candidates = [];
   if (platform === 'win32') candidates = byExt('.exe');
@@ -34,8 +51,12 @@ function pickAsset(assets, platform, arch) {
   else if (platform === 'linux') candidates = byExt('.appimage').length ? byExt('.appimage') : byExt('.deb');
   if (!candidates.length) return null;
   if (arch) {
-    const archMatch = candidates.find(a => a.name.toLowerCase().includes(arch.toLowerCase()));
-    if (archMatch) return archMatch;
+    const match = candidates.find(a => archTokensIn(a.name).includes(arch));
+    if (match) return match;
+    // No asset for this arch: only fall back to an asset that carries
+    // no arch marker at all (universal build), never to a wrong-arch one.
+    const universal = candidates.find(a => archTokensIn(a.name).length === 0);
+    return universal || null;
   }
   return candidates[0];
 }
@@ -60,15 +81,28 @@ async function checkForUpdate(currentVersion, platform, arch, fetchFn) {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'DSLViewer' },
     });
   } catch (e) {
-    return { status: 'error', message: `Kontrola verze selhala: ${e.message}` };
+    return { status: 'error', messageKey: 'updateCheckFailedDetail', messageParams: { detail: e.message },
+      message: `Kontrola verze selhala: ${e.message}` };
   }
   if (response.status === 404) {
-    return { status: 'no-release', message: 'Zatím neexistuje žádná vydaná verze (GitHub Release).' };
+    return { status: 'no-release', messageKey: 'noRelease',
+      message: 'Zatím neexistuje žádná vydaná verze (GitHub Release).' };
   }
   if (!response.ok) {
-    return { status: 'error', message: `Kontrola verze selhala (HTTP ${response.status}).` };
+    return { status: 'error', messageKey: 'updateCheckFailedHttp', messageParams: { status: response.status },
+      message: `Kontrola verze selhala (HTTP ${response.status}).` };
   }
-  const release = await response.json();
+  let release;
+  try {
+    release = await response.json();
+  } catch (e) {
+    return { status: 'error', messageKey: 'updateCheckInvalidResponse',
+      message: 'Kontrola verze selhala: server vrátil neplatnou odpověď.' };
+  }
+  if (!release || typeof release !== 'object') {
+    return { status: 'error', messageKey: 'updateCheckInvalidResponse',
+      message: 'Kontrola verze selhala: server vrátil neplatnou odpověď.' };
+  }
   const latestVersion = String(release.tag_name || '').replace(/^v/, '');
   if (!latestVersion || compareVersions(latestVersion, currentVersion) <= 0) {
     return { status: 'up-to-date', currentVersion, latestVersion: latestVersion || currentVersion };
@@ -78,11 +112,13 @@ async function checkForUpdate(currentVersion, platform, arch, fetchFn) {
     return {
       status: 'update-available', currentVersion, latestVersion,
       releaseUrl: release.html_url, asset: null,
+      messageKey: 'updateNoInstaller', messageParams: { version: latestVersion },
       message: `Je dostupná verze ${latestVersion}, ale pro tuto platformu v releasu chybí instalátor.`,
     };
   }
   if (!isTrustedDownloadUrl(asset.browser_download_url)) {
-    return { status: 'error', message: 'Instalátor nemá důvěryhodnou adresu ke stažení, aktualizace byla zastavena.' };
+    return { status: 'error', messageKey: 'updateUntrustedUrl',
+      message: 'Instalátor nemá důvěryhodnou adresu ke stažení, aktualizace byla zastavena.' };
   }
   return {
     status: 'update-available', currentVersion, latestVersion,

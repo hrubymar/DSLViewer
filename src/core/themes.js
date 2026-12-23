@@ -33,9 +33,50 @@ const THEMES = {
     { tag: 'Kubernetes - Deployment', background: '#326ce5', color: '#ffffff' },
   ]},
 };
-function themeStyles(name) {
-  const key = String(name || '').toLowerCase().replace(/\s+/g, '-');
-  const theme = Object.hasOwn(THEMES, key) ? THEMES[key] : null;
-  return theme ? theme.elements : [];
+const THEME_ALIASES = {
+  aws: 'amazon-web-services',
+  azure: 'microsoft-azure',
+  gcp: 'google-cloud-platform',
+  'google-cloud': 'google-cloud-platform',
+  k8s: 'kubernetes',
+};
+
+/**
+ * Normalize a theme reference as written in real Structurizr DSL / JSON to a
+ * built-in theme key, or null. Accepts plain names ("Amazon Web Services",
+ * "amazon-web-services") and the canonical theme URLs, with or without a
+ * version suffix, e.g.
+ *   https://static.structurizr.com/themes/amazon-web-services-2023.01.31/theme.json
+ *   https://static.structurizr.com/themes/microsoft-azure-2024.07.15/theme.json
+ *   https://static.structurizr.com/themes/default/theme.json
+ *   https://raw.githubusercontent.com/structurizr/themes/master/kubernetes-2023.01.31/theme.json
+ */
+function normalizeThemeName(name) {
+  let value = String(name || '').trim().toLowerCase();
+  if (!value) return null;
+  value = value.split(/[?#]/)[0];
+  // For URLs/paths the theme directory is the segment before theme.json /
+  // icons.json (or the last segment); scan segments from the end so a
+  // versioned directory name is found wherever it sits in the path.
+  const segments = value.split('/').filter(Boolean)
+    .filter(s => s !== 'theme.json' && s !== 'icons.json');
+  const candidates = segments.length ? [...segments].reverse() : [value];
+  for (const candidate of candidates) {
+    let key = candidate.replace(/\.json$/, '')
+      .replace(/[\s_]+/g, '-')
+      // strip a trailing version: -2023.01.31, -2020.04, -2024.07.15, -1.2
+      .replace(/-\d+(?:\.\d+)*$/, '');
+    key = THEME_ALIASES[key] || key;
+    if (Object.hasOwn(THEMES, key)) return key;
+    // A plain (non-URL) name that does not match is simply unknown; only
+    // keep scanning path segments for URL-like references.
+    if (!value.includes('/')) return null;
+  }
+  return null;
 }
-module.exports = { THEMES, themeStyles };
+
+function themeStyles(name) {
+  const key = normalizeThemeName(name);
+  return key ? THEMES[key].elements : [];
+}
+module.exports = { THEMES, themeStyles, normalizeThemeName };

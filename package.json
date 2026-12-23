@@ -61,7 +61,7 @@
     "start": "electron .",
     "test": "node --test \"test/*.test.js\""
   },
-  "version": "0.26.0",
+  "version": "0.27.0",
   "dependencies": {
     "elkjs": "0.12.2"
   }

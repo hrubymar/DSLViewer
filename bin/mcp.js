@@ -37,7 +37,15 @@ async function callTool(name, args = {}) {
   if (name === 'export_view') {
     const format = FORMATS[String(args.format).toLowerCase()];
     if (!format) throw new Error(`Unknown format: ${args.format}`);
-    const view = ws.views.find(v => v.key === args.view) || ws.views[0];
+    let view;
+    if (args.view !== undefined && args.view !== null && args.view !== '') {
+      view = ws.views.find(v => v.key === args.view);
+      if (!view) {
+        throw new Error(`Unknown view: ${args.view} (available: ${ws.views.map(v => v.key).join(', ') || 'none'})`);
+      }
+    } else {
+      view = ws.views[0];
+    }
     if (!view) throw new Error('Workspace has no views');
     return format.perView ? await format.fn(ws, view) : await format.fn(ws);
   }
@@ -54,11 +62,13 @@ rl.on('line', async line => {
   if (msg.method === 'initialize') {
     reply({ protocolVersion: '2024-11-05', capabilities: { tools: {} },
       serverInfo: { name: 'dslviewer', version: require('../package.json').version } });
+  } else if (msg.method === 'ping') {
+    reply({});
   } else if (msg.method === 'tools/list') {
     reply({ tools: TOOLS });
   } else if (msg.method === 'tools/call') {
     try {
-      const text = await callTool(msg.params.name, msg.params.arguments);
+      const text = await callTool(msg.params && msg.params.name, msg.params && msg.params.arguments);
       reply({ content: [{ type: 'text', text }] });
     } catch (e) {
       reply({ content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true });

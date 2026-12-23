@@ -24,7 +24,7 @@ function parseWorkspaceSource(source, filePath) {
     includeResolver: createIncludeResolver(baseDir),
     docsResolver: (kind, src, type, includeBaseDir, excludes) => {
       const target = path.resolve(includeBaseDir || baseDir, src);
-      return kind === 'docs' ? importDocumentation(target, excludes) : importDecisions(target, type, excludes);
+      return kind === 'docs' ? importDocumentation(target, excludes, type) : importDecisions(target, type, excludes);
     },
     componentsResolver: (src, includeBaseDir) =>
       findComponents(path.resolve(includeBaseDir || baseDir, src)),

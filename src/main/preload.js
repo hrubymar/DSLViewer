@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   openDropped: (filePath) => ipcRenderer.invoke('open-dropped', filePath),
   onMenu: (callback) => ipcRenderer.on('menu', (_event, action) => callback(action)),
   appVersion: () => ipcRenderer.invoke('app-version'),
+  setLanguage: (lang) => ipcRenderer.invoke('set-language', lang),
   checkUpdate: () => ipcRenderer.invoke('check-update'),
   installUpdate: () => ipcRenderer.invoke('install-update'),
   onUpdateStatus: (callback) => ipcRenderer.on('update-status', (_event, status) => callback(status)),

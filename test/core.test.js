@@ -294,7 +294,7 @@ test('autolayout: barycenter ordering removes crossings, dummy routing', () => {
   assert.ok(Number.isFinite(cyclic.positions.get('a').y));
 });
 
-test('phase 7: API client signs requests with HMAC', async () => {
+test('phase 7: API client uses key-only authorization like upstream', async () => {
   const { WorkspaceApi } = require('../src/core/api');
   let seen = null;
   const api = new WorkspaceApi({ workspaceId: 1, apiKey: 'key', apiSecret: 'secret',
@@ -302,8 +302,8 @@ test('phase 7: API client signs requests with HMAC', async () => {
       return { ok: true, text: async () => '{"name":"W"}' }; } });
   const ws = await api.getWorkspace();
   assert.equal(ws.name, 'W');
-  assert.match(seen.opts.headers['X-Authorization'], /^key:[0-9a-f]{64}$/);
-  assert.ok(seen.opts.headers.Nonce);
+  assert.equal(seen.opts.headers['X-Authorization'], 'key');
+  assert.equal(seen.opts.headers.Nonce, undefined);
 });
 
 test('phase 8: static site export writes index and view pages', async () => {
@@ -331,4 +331,150 @@ test('phase 9: component finder scans TS imports', () => {
   const found = findComponents(dir);
   assert.equal(found.components.length, 2);
   assert.deepEqual(found.relationships.map(r => `${r.source}->${r.destination}`), ['a->b']);
+});
+
+test('audit: include/exclude expressions and empty views', () => {
+  const ws = parseDsl(`workspace { model {
+      a = person "A" "d" "X"
+      b = softwareSystem "B" "d" "Y"
+      a -> b "uses" "t" "R"
+    } views {
+      systemLandscape "L" { include element.tag==X }
+      systemLandscape "M" { include ->b }
+      systemLandscape "N" { include b-> }
+      systemLandscape "O" { include a->b }
+      systemLandscape "P" { include * exclude a->b }
+      systemLandscape "Q" { include element.tag!=X && element.type==SoftwareSystem }
+      systemLandscape "Empty" { }
+      systemContext b "Ctx" { }
+    } }`);
+  const ids = (key) => resolveView(ws, ws.views.find(v => v.key === key)).elements.map(e => e.id);
+  assert.deepEqual(ids('L'), ['a']);
+  assert.deepEqual(ids('M'), ['a', 'b']);
+  assert.deepEqual(ids('N'), ['b']);
+  assert.deepEqual(ids('O'), []);
+  assert.deepEqual(resolveView(ws, ws.views.find(v => v.key === 'P')).relationships, []);
+  assert.deepEqual(ids('Q'), ['b']);
+  assert.deepEqual(ids('Empty'), []);
+  assert.deepEqual(ids('Ctx'), ['b']);
+});
+
+test('audit: archetype extension, relationship archetype, dynamic views', () => {
+  const ws = parseDsl(`workspace { model {
+      archetypes {
+        springBoot = application { technology "Spring Boot" }
+        application = container { tags "App" }
+        secure = --sync-> { technology "HTTPS" tags "Secure" }
+        -> { technology "Default" }
+      }
+      u = person "U"
+      s = softwareSystem "S" { api = springBoot "API" db = container "DB" }
+      r1 = u --secure-> api "uses"
+      api -> db "reads"
+      u -> s "plain"
+    } views {
+      dynamic * "Flow" "desc" {
+        u -> api
+        { api -> db }
+        { r1 }
+        u -> ghost "nope"
+      }
+    } }`);
+  const api = ws.model.elements.find(e => e.id === 'api');
+  assert.strictEqual(api.technology, 'Spring Boot');
+  assert.ok(api.tags.includes('App'));
+  const secure = ws.model.relationships.find(r => r.identifier === 'r1');
+  assert.strictEqual(secure.technology, 'HTTPS');
+  assert.ok(secure.tags.includes('Secure'));
+  assert.strictEqual(ws.model.relationships.find(r => r.description === 'plain').technology, 'Default');
+  const view = ws.views[0];
+  assert.strictEqual(view.description, 'desc');
+  const resolved = resolveView(ws, view);
+  assert.deepEqual(resolved.relationships.map(r => r.order), ['1', '2', '2']);
+  assert.strictEqual(resolved.relationships[0].description, 'uses');
+  assert.ok(ws.warnings.some(w => /ghost/.test(w.message)));
+  const json = toStructurizrJson(ws);
+  assert.strictEqual(json.views.dynamicViews[0].relationships[0].id, secure.id);
+});
+
+test('audit: deployment replication and hierarchical identifiers', () => {
+  const ws = parseDsl(`workspace { !identifiers hierarchical model {
+      s = softwareSystem "S" { api = container "API" db = container "DB" }
+      s.api -> s.db "reads"
+      prod = deploymentEnvironment "Prod" {
+        server = deploymentNode "Server" {
+          inst = containerInstance s.api
+          dbInst = containerInstance s.db
+        }
+      }
+      dev = deploymentEnvironment "Dev" {
+        server = deploymentNode "Server" {
+          inst = containerInstance s.api
+        }
+      }
+    } views { deployment s "Prod" "Dep" { include * } } }`);
+  assert.ok(ws.model.elements.some(e => e.id === 'prod.server.inst'));
+  assert.ok(ws.model.elements.some(e => e.id === 'dev.server.inst'));
+  assert.ok(!ws.model.elements.some(e => /_2$/.test(e.id)));
+  const replicated = ws.model.relationships.find(r => r.replicated);
+  assert.strictEqual(replicated.sourceId, 'prod.server.inst');
+  assert.strictEqual(replicated.destinationId, 'prod.server.dbInst');
+  assert.ok(replicated.linkedRelationshipId);
+  const dep = resolveView(ws, ws.views[0]);
+  assert.ok(dep.elements.every(e => !e.id.startsWith('dev.')));
+});
+
+test('audit: JSON round-trip preserves view and element metadata', () => {
+  const { fromStructurizrJson } = require('../src/core/json');
+  const imported = fromStructurizrJson({
+    name: 'W',
+    model: {
+      people: [{ id: '1', name: 'User', location: 'External', tags: 'Element,Person',
+        relationships: [{ id: '9', sourceId: '1', destinationId: '3', description: 'Uses',
+          url: 'https://example.com', properties: { k: 'v' },
+          perspectives: [{ name: 'P', description: 'd' }] }] }],
+      softwareSystems: [{ id: '2', name: 'Sys', tags: 'Element,Software System', containers: [
+        { id: '3', name: 'API', tags: 'Element,Container' }] }],
+      customElements: [{ id: '4', name: 'Custom', metadata: 'Meta', tags: 'Element,Custom Element' }],
+      deploymentNodes: [{ id: '5', name: 'Server', environment: 'Prod',
+        tags: 'Element,Deployment Node', containerInstances: [
+          { id: '6', name: 'API', containerId: '3', instanceId: 2,
+            deploymentGroups: ['Blue'], tags: 'Element,Container Instance' }] }],
+    },
+    views: {
+      containerViews: [{ key: 'C', title: 'C', softwareSystemId: '2',
+        elements: [{ id: '3', x: 42, y: 24 }],
+        animations: [{ order: 1, elements: ['3'], relationships: ['9'] }],
+        automaticLayout: { rankDirection: 'LeftRight' } }],
+      imageViews: [{ key: 'I', title: 'I', content: 'graph', contentType: 'mermaid' }],
+      configuration: { defaultView: 'C', terminology: { person: 'Actor' } },
+    },
+  });
+  const exported = toStructurizrJson(imported);
+  assert.deepEqual(exported.views.containerViews[0].elements, [{ id: '3', x: 42, y: 24 }]);
+  assert.strictEqual(exported.views.containerViews[0].automaticLayout.rankDirection, 'LeftRight');
+  assert.strictEqual(exported.views.configuration.defaultView, 'C');
+  assert.strictEqual(exported.views.configuration.terminology.person, 'Actor');
+  assert.strictEqual(exported.views.imageViews[0].content, 'graph');
+  assert.strictEqual(exported.model.people[0].location, 'External');
+  assert.strictEqual(exported.model.people[0].relationships[0].url, 'https://example.com');
+  assert.strictEqual(exported.model.customElements[0].metadata, 'Meta');
+  assert.deepEqual(
+    exported.model.deploymentNodes[0].containerInstances[0].deploymentGroups, ['Blue']);
+  assert.strictEqual(exported.model.deploymentNodes[0].containerInstances[0].instanceId, 2);
+});
+
+test('audit: inspection severity properties and generated keys', () => {
+  const ws = parseDsl(`workspace {
+    properties {
+      "structurizr.inspection.*" "ignore"
+      "structurizr.inspection.model.person.description" "error"
+    }
+    model { a = person "A" s = softwareSystem "S" a -> s "uses" }
+    views { systemLandscape "container-mine" { include * } container s { include * } }
+  }`);
+  const violations = inspectWorkspace(ws);
+  assert.deepEqual(violations.map(v => v.type), ['model.person.description']);
+  assert.strictEqual(violations[0].severity, 'error');
+  assert.ok(Number(ws.properties['structurizr.inspection.ignore']) > 0);
 });

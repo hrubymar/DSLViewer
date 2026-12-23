@@ -13,11 +13,36 @@ const page = (title, body) => `<!DOCTYPE html>
 a{color:#1168bd}nav{margin-bottom:1rem}svg{max-width:100%;height:auto;border:1px solid #d3dbe6}</style>
 </head><body>${body}</body></html>`;
 
+/**
+ * File name for a view page. Sanitized, never "index.html" (that is the
+ * site index), and unique within the export even when distinct view keys
+ * sanitize to the same name or differ only by case.
+ */
+function viewFileNames(views) {
+  const used = new Set(['index.html']);
+  return views.map(view => {
+    let base = String(view.key ?? '').replace(/[^A-Za-z0-9._-]/g, '_')
+      .replace(/^\.+/, '').replace(/\.+$/, '');
+    if (!base) base = 'view';
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `${base}-view`;
+    let fileName = `${base}.html`;
+    if (used.has(fileName.toLowerCase())) {
+      // e.g. view key "index" must not overwrite the site index.html
+      fileName = `${base}-view.html`;
+      let n = 2;
+      while (used.has(fileName.toLowerCase())) fileName = `${base}-view-${n++}.html`;
+    }
+    used.add(fileName.toLowerCase());
+    return fileName;
+  });
+}
+
 async function exportStaticSite(workspace, outputDir) {
   fs.mkdirSync(outputDir, { recursive: true });
   const written = [];
-  const viewLinks = workspace.views.map(v =>
-    `<li><a href="${esc(v.key)}.html">${esc(v.title || v.key)}</a> (${esc(v.type)})</li>`).join('\n');
+  const fileNames = viewFileNames(workspace.views);
+  const viewLinks = workspace.views.map((v, i) =>
+    `<li><a href="${esc(fileNames[i])}">${esc(v.title || v.key)}</a> (${esc(v.type)})</li>`).join('\n');
   const docs = workspace.documentation;
   let docsHtml = '';
   if (docs && ((docs.sections || []).length || (docs.decisions || []).length)) {
@@ -31,15 +56,15 @@ async function exportStaticSite(workspace, outputDir) {
      <h2>Pohledy</h2><ul>${viewLinks}</ul>${docsHtml}`);
   fs.writeFileSync(path.join(outputDir, 'index.html'), index);
   written.push('index.html');
-  for (const view of workspace.views) {
+  for (let i = 0; i < workspace.views.length; i++) {
+    const view = workspace.views[i];
     const svg = await renderSvg(workspace, view, resolveView(workspace, view));
     const html = page(view.title || view.key,
       `<nav><a href="index.html">← ${esc(workspace.name)}</a></nav>
        <h1>${esc(view.title || view.key)}</h1>${svg}`);
-    const safeKey = String(view.key).replace(/[^A-Za-z0-9._-]/g, '_');
-    fs.writeFileSync(path.join(outputDir, `${safeKey}.html`), html);
-    written.push(`${safeKey}.html`);
+    fs.writeFileSync(path.join(outputDir, fileNames[i]), html);
+    written.push(fileNames[i]);
   }
   return written;
 }
-module.exports = { exportStaticSite };
+module.exports = { exportStaticSite, viewFileNames };

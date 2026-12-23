@@ -2,6 +2,11 @@
 const $ = (id) => document.getElementById(id);
 const editor = $('editor');
 let currentFile = null;
+let currentExampleName = null;
+let selectedElementId = null;
+let selectedRelationshipId = null;
+let lastSavedContent = null; // content as last read from / written to disk
+let baseContentHash = null; // hash of lastSavedContent, stored with the draft
 let currentViews = [];
 let currentModel = { elements: [], relationships: [] };
 let panelSelection = null; // {kind:'element'|'relationship'|'view', id}
@@ -20,7 +25,75 @@ let lastStats = null;
 function setStatus(html) { $('status').innerHTML = html; }
 function setDirty(dirty) {
   isDirty = dirty;
-  $('dirty').textContent = dirty ? '● neuloženo' : '';
+  $('dirty').textContent = dirty ? t('unsaved') : '';
+}
+// localStorage writes can throw (quota); never let that break editing.
+let storageWarned = false;
+function lsSet(key, value) {
+  try { localStorage.setItem(key, value); return true; }
+  catch {
+    if (!storageWarned) {
+      storageWarned = true;
+      setStatus(`<span class="err">${escapeHtml(t('storageFull'))}</span>`);
+    }
+    return false;
+  }
+}
+function hashContent(text) {
+  let h = 5381;
+  const str = String(text || '');
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return `${str.length}:${h.toString(16)}`;
+}
+/**
+ * Persist the draft with the identity of the file it belongs to, so
+ * Ctrl+S after a restart saves the original file (not a save-as dialog)
+ * and broken (unparsable) edits are not silently lost.
+ */
+function persistDraft() {
+  lsSet('draft', JSON.stringify({
+    v: 2,
+    filePath: currentFile,
+    exampleName: currentExampleName,
+    content: reconstructSource(),
+    dirty: isDirty,
+    baseHash: baseContentHash,
+  }));
+}
+let draftTimer = null;
+let lastDraftAt = 0;
+function persistDraftSoon() {
+  const now = Date.now();
+  if (now - lastDraftAt > 1000) {
+    lastDraftAt = now;
+    persistDraft();
+    return;
+  }
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { lastDraftAt = Date.now(); persistDraft(); }, 600);
+}
+function resetPanelSelection() {
+  panelSelection = null;
+  selectedElementId = null;
+  selectedRelationshipId = null;
+}
+/** Adopt freshly read file content as the current document. */
+async function adoptFile(filePath, content, viewKey) {
+  currentFile = filePath;
+  currentExampleName = null;
+  resetPanelSelection();
+  hideWelcome();
+  setEditorSource(content);
+  $('file-name').textContent = currentFile;
+  lastSavedContent = content;
+  baseContentHash = hashContent(content);
+  setDirty(false);
+  if (viewKey) currentViewKey = viewKey;
+  rememberRecent(currentFile);
+  window.api.watchFile(currentFile);
+  persistDraft();
+  await parse();
+  zoomFit();
 }
 
 // ------------------------------------------------- syntax highlighting
@@ -155,7 +228,7 @@ function rememberRecent(filePath) {
   let recent = [];
   try { recent = JSON.parse(localStorage.getItem('recentFiles') || '[]'); } catch {}
   recent = [filePath, ...recent.filter(f => f !== filePath)].slice(0, 10);
-  localStorage.setItem('recentFiles', JSON.stringify(recent));
+  lsSet('recentFiles', JSON.stringify(recent));
   renderRecent();
 }
 function recentFiles() {
@@ -165,12 +238,12 @@ function renderRecent() {
   const recent = recentFiles();
   $('recent-menu').innerHTML = recent.length
     ? recent.map(f => `<button data-recent="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(f.split(/[\\/]/).pop())}</button>`).join('')
-    : '<div class="menu-empty">Žádné nedávné soubory</div>';
+    : `<div class="menu-empty">${t('noRecent')}</div>`;
   $('recent-menu').querySelectorAll('[data-recent]').forEach(btn =>
     btn.addEventListener('click', () => { closeMenus(); openRecentFile(btn.dataset.recent); }));
   $('welcome-recent').innerHTML = recent.length
     ? recent.map(f => `<button data-recent="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('')
-    : '<div class="welcome-empty">Zatím žádné nedávné soubory.</div>';
+    : `<div class="welcome-empty">${t('noRecentYet')}</div>`;
   $('welcome-recent').querySelectorAll('[data-recent]').forEach(btn =>
     btn.addEventListener('click', () => openRecentFile(btn.dataset.recent)));
 }
@@ -178,15 +251,7 @@ async function openRecentFile(filePath) {
   if (!confirmDiscard()) return;
   try {
     const file = await window.api.readFilePath(filePath);
-    currentFile = file.filePath;
-    hideWelcome();
-    setEditorSource(file.content);
-    $('file-name').textContent = currentFile;
-    setDirty(false);
-    rememberRecent(currentFile);
-    window.api.watchFile(currentFile);
-    await parse();
-    zoomFit();
+    await adoptFile(file.filePath, file.content);
   } catch (err) {
     setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
   }
@@ -232,8 +297,7 @@ function openDocs() {
   const docs = currentDocumentation;
   const parts = [];
   if (!docs || (!(docs.sections || []).length && !(docs.decisions || []).length)) {
-    parts.push('<p>Workspace nemá importovanou dokumentaci. Přidej do DSL ' +
-      '<code>!docs &lt;adresář&gt;</code> nebo <code>!decisions &lt;adresář&gt;</code>.</p>');
+    parts.push(`<p>${t('docsEmpty')}</p>`);
   }
   for (const section of (docs && docs.sections) || []) {
     parts.push(renderMarkdown(section.content));
@@ -281,7 +345,7 @@ function visibleLines() {
     const folded = end && foldedStarts.has(orig);
     out.push({
       orig,
-      text: folded ? `${text} … (${end - orig} řádků) }` : text,
+      text: folded ? `${text} … (${end - orig}) }` : text,
       foldEnd: end || null,
       folded: !!folded,
     });
@@ -289,11 +353,40 @@ function visibleLines() {
   });
   return out;
 }
+let lastValidDisplay = '';
 function renderEditorDisplay() {
   const visible = visibleLines();
   editor.value = visible.map(v => v.text).join('\n');
+  lastValidDisplay = editor.value;
   renderGutter(visible);
   updateHighlight();
+}
+function unfoldAll() {
+  if (!foldedStarts.size) return;
+  getEditorSource();
+  foldedStarts = new Set();
+  renderEditorDisplay();
+}
+/**
+ * Guard against corrupting the source by editing/deleting a folded
+ * placeholder: the hidden lines only exist in fullSource, so a damaged
+ * placeholder would silently drop them on reconstruction. Revert the
+ * edit and tell the user to unfold first.
+ */
+function guardFoldPlaceholders() {
+  if (!foldedStarts.size) { lastValidDisplay = editor.value; return true; }
+  const expected = visibleLines().filter(v => v.folded)
+    .map(v => v.text.match(/… \(\d+\) \}$/)[0]);
+  const actual = editor.value.match(/… \(\d+\) \}/g) || [];
+  const intact = actual.length === expected.length &&
+    expected.every(suffix => editor.value.includes(suffix));
+  if (intact) { lastValidDisplay = editor.value; return true; }
+  const pos = Math.min(editor.selectionStart || 0, lastValidDisplay.length);
+  editor.value = lastValidDisplay;
+  editor.setSelectionRange(pos, pos);
+  setStatus(`<span class="err">${escapeHtml(t('foldGuard'))}</span>`);
+  updateHighlight();
+  return false;
 }
 function setEditorSource(content) {
   fullSource = content;
@@ -304,38 +397,46 @@ function setEditorSource(content) {
   editor.scrollLeft = 0;
   syncHighlightScroll();
 }
-function getEditorSource() {
-  // reconstruct full source from possibly folded display text
+/**
+ * Reconstruct the full source from the possibly folded display text,
+ * without mutating the editor (safe to call on every keystroke).
+ */
+function reconstructSource() {
+  if (!foldedStarts.size) return editor.value;
   const visible = visibleLines();
   const edited = editor.value.split('\n');
   const fullLines = fullSource.split('\n');
-  const ranges = computeFoldRanges(fullSource);
   if (edited.length === visible.length) {
     visible.forEach((v, i) => {
       let text = edited[i];
-      if (v.folded) text = text.replace(/\s*… \(\d+ řádků\) \}\s*$/, '');
+      if (v.folded) text = text.replace(/\s*… \(\d+\) \}\s*$/, '');
       fullLines[v.orig - 1] = text;
     });
-    fullSource = fullLines.join('\n');
-  } else if (!foldedStarts.size) {
-    fullSource = editor.value;
-  } else {
-    // lines added/removed while folded: unfold to stay safe, keep text
-    // around placeholders by expanding them back
-    const out = [];
-    let foldIndex = 0;
-    const foldedList = visible.filter(v => v.folded);
-    for (const line of edited) {
-      const placeholder = line.match(/^(.*?)\s*… \(\d+ řádků\) \}\s*$/);
-      if (placeholder && foldIndex < foldedList.length) {
-        const v = foldedList[foldIndex++];
-        out.push(placeholder[1]);
-        for (let o = v.orig + 1; o <= v.foldEnd; o++) out.push(fullLines[o - 1]);
-      } else {
-        out.push(line);
-      }
+    return fullLines.join('\n');
+  }
+  // lines added/removed while folded: expand placeholders back
+  const out = [];
+  let foldIndex = 0;
+  const foldedList = visible.filter(v => v.folded);
+  for (const line of edited) {
+    const placeholder = line.match(/^(.*?)\s*… \(\d+\) \}\s*$/);
+    if (placeholder && foldIndex < foldedList.length) {
+      const v = foldedList[foldIndex++];
+      out.push(placeholder[1]);
+      for (let o = v.orig + 1; o <= v.foldEnd; o++) out.push(fullLines[o - 1]);
+    } else {
+      out.push(line);
     }
-    fullSource = out.join('\n');
+  }
+  return out.join('\n');
+}
+function getEditorSource() {
+  const reconstructed = reconstructSource();
+  const lineCountChanged = foldedStarts.size &&
+    editor.value.split('\n').length !== visibleLines().length;
+  fullSource = reconstructed;
+  if (lineCountChanged) {
+    // unfold to stay safe after structural edits while folded
     foldedStarts = new Set();
     renderEditorDisplay();
   }
@@ -376,7 +477,7 @@ function showLineBubble(line, anchor) {
   if (!diags.length) return;
   const bubble = $('line-bubble');
   bubble.innerHTML = diags.map(d =>
-    `<div class="${d.severity}"><strong>${d.severity === 'error' ? 'Chyba' : 'Varování'} (řádek ${line}):</strong> ${escapeHtml(d.message)}</div>`).join('');
+    `<div class="${d.severity}"><strong>${d.severity === 'error' ? t('errorWord') : t('warningWord')} (${t('lineLabel', { line }).trim()}):</strong> ${escapeHtml(d.message)}</div>`).join('');
   const rect = anchor.getBoundingClientRect();
   const wrap = document.querySelector('.editor-wrap').getBoundingClientRect();
   bubble.style.left = `${rect.right - wrap.left + 8}px`;
@@ -468,11 +569,11 @@ function renderProblems() {
   const shown = problemsItems.filter(i =>
     problemsFilter === 'all' || i.severity === problemsFilter);
   $('problems-list').innerHTML = shown.map(i => {
-    const label = `[${i.severity}] ${i.line ? `Řádek ${i.line}: ` : ''}${i.message}`;
+    const label = `[${i.severity}] ${i.line ? t('lineLabel', { line: i.line }) : ''}${i.message}`;
     return i.line
       ? `<button class="problem-item ${i.severity}" data-problem-line="${i.line}">${escapeHtml(label)}</button>`
       : `<div class="problem-item ${i.severity}">${escapeHtml(label)}</div>`;
-  }).join('') || '<div class="problem-item info">Žádné položky pro tento filtr.</div>';
+  }).join('') || `<div class="problem-item info">${t('noItemsFilter')}</div>`;
   $('problems-list').querySelectorAll('[data-problem-line]').forEach(btn =>
     btn.addEventListener('click', () => goToLine(Number(btn.dataset.problemLine))));
 }
@@ -499,27 +600,77 @@ function lineHeightPx() {
 }
 
 let parseSeq = 0;
+let parseInFlight = false;
+let parseQueued = false;
+let parseWaiters = [];
+let lastParsedSourceKey = null;
+let lastGoodDocKey = null;
+const docKey = () => currentFile || (currentExampleName ? `example:${currentExampleName}` : 'draft');
+/**
+ * Coalesced parse: while one parse runs, further requests collapse into
+ * a single trailing parse of the latest source instead of queueing a
+ * full reparse per keystroke burst / view switch.
+ */
 async function parse() {
+  if (parseInFlight) {
+    parseQueued = true;
+    return new Promise(resolve => parseWaiters.push(resolve));
+  }
+  parseInFlight = true;
+  try {
+    await parseOnce();
+  } finally {
+    parseInFlight = false;
+    if (parseQueued) {
+      parseQueued = false;
+      const waiters = parseWaiters;
+      parseWaiters = [];
+      parse().then(() => waiters.forEach(resolve => resolve()));
+    }
+  }
+}
+async function parseOnce() {
   const seq = ++parseSeq;
   renderGutter();
   updateHighlight();
-  const { ok, result, error, scanned } = await window.api.parse(getEditorSource(), currentFile, manualLayoutsForCurrentFile(), currentViewKey, currentLang);
+  const source = getEditorSource();
+  const { ok, result, error, scanned } = await window.api.parse(source, currentFile, manualLayoutsForCurrentFile(), currentViewKey, currentLang);
   if (seq !== parseSeq) return; // a newer parse superseded this one
   if (!ok) {
     setLineDiagnostics([], error);
-    setStatus(`<span class="err">Chyba parsování: ${escapeHtml(error)}</span>`);
+    setStatus(`<span class="err">${escapeHtml(t('parseError', { error }))}</span>`);
     const m = String(error).match(/řádek\s+(\d+)|line\s+(\d+)/i);
     problemsItems = [{ severity: 'error', message: String(error),
       line: m ? Number(m[1] || m[2]) : null }];
     renderProblems();
-    if (scanned && (scanned.elements.length || scanned.relationships.length)) {
-      currentModel = { elements: scanned.elements, relationships: scanned.relationships,
-        scannedViews: scanned.views, includes: scanned.includes, scanned: true };
-      renderFileTree();
+    // Text scan reaches the model panel too, not just the file tree.
+    currentViews = [];
+    currentModel = scanned && (scanned.elements.length || scanned.relationships.length || (scanned.views || []).length)
+      ? { elements: scanned.elements, relationships: scanned.relationships,
+          scannedViews: scanned.views, includes: scanned.includes, scanned: true }
+      : { elements: [], relationships: [], includes: scanned ? scanned.includes : [] };
+    renderFileTree();
+    renderModelPanel();
+    if (lastGoodDocKey !== docKey()) {
+      // broken file just opened: do not keep the previous file's diagram
+      $('diagram').innerHTML = '';
+      $('diagram-title').textContent = t('noViewTitle');
+      applyZoom();
+      updateMinimap();
     }
+    persistDraft(); // broken edits survive a restart
     return;
   }
   setLineDiagnostics(result.warnings, null);
+  // Preserve already-rendered view SVGs when the source is unchanged
+  // (view switch): main renders only the requested view per parse.
+  const sourceKey = `${hashContent(source)}|${currentFile || ''}`;
+  if (sourceKey === lastParsedSourceKey) {
+    const oldSvg = new Map(currentViews.filter(v => v.svg).map(v => [v.key, v.svg]));
+    for (const v of result.views) if (!v.svg && oldSvg.has(v.key)) v.svg = oldSvg.get(v.key);
+  }
+  lastParsedSourceKey = sourceKey;
+  lastGoodDocKey = docKey();
   currentViews = result.views;
   currentModel = result.model || { elements: [], relationships: [] };
   renderFileTree();
@@ -536,30 +687,58 @@ async function parse() {
   ];
   renderProblems();
   lastStats = result.stats;
-  $('status-stats').textContent =
-    `${result.stats.elements} prvků · ${result.stats.relationships} vztahů · ${result.stats.views} pohledů`;
-  setStatus(escapeHtml(result.name) +
-    (problemsItems.length ? ` — ${problemsItems.length} nálezů` : ''));
-  localStorage.setItem('draft', getEditorSource());
+  $('status-stats').textContent = t('statsLine', result.stats);
+  setStatus(problemsItems.length
+    ? escapeHtml(t('findings', { name: result.name, count: problemsItems.length }))
+    : escapeHtml(result.name));
+  persistDraft();
 }
 
 async function showView() {
   let view = currentViews.find(v => v.key === currentViewKey);
   if (view && !view.svg) {
-    setStatus('Vykresluji pohled…');
+    setStatus(escapeHtml(t('renderingView')));
     await new Promise(r => requestAnimationFrame(r));
     await parse();
     view = currentViews.find(v => v.key === currentViewKey);
   }
-  $('diagram-title').textContent = view ? view.title : 'Diagram (žádný pohled)';
-  $('diagram').innerHTML = view ? view.svg : '<p style="color:#556;padding:20px">Přidej do DSL sekci views.</p>';
+  if (!view) {
+    const scannedView = (currentModel.scannedViews || []).find(v => v.key === currentViewKey);
+    if (scannedView) {
+      // found by text scan only: keep the last good diagram, say why
+      setStatus(`<span class="err">${escapeHtml(t('scannedViewNote', { title: scannedView.title }))}</span>`);
+      renderModelPanel();
+      return;
+    }
+    $('diagram-title').textContent = t('noViewTitle');
+    $('diagram').innerHTML = `<p style="color:#556;padding:20px">${escapeHtml(t('addViewsHint'))}</p>`;
+    applyZoom();
+    updateMinimap();
+    return;
+  }
+  $('diagram-title').textContent = view.title;
+  $('diagram').innerHTML = view.svg || '';
   applyZoom();
   applySelection();
   recordViewHistory();
   updateMinimap();
 }
 function applyZoom() {
-  $('diagram').style.transform = `scale(${zoom})`;
+  const diagram = $('diagram');
+  diagram.style.transform = `scale(${zoom})`;
+  // The layout box must match the scaled size, otherwise the scrollable
+  // area stays at the unscaled size and zoomed-in content on the
+  // right/bottom is unreachable.
+  const svg = diagram.querySelector('svg');
+  if (svg) {
+    const w = Number(svg.getAttribute('width')) || 800;
+    const h = Number(svg.getAttribute('height')) || 500;
+    diagram.style.width = `${Math.ceil((w + 24) * zoom)}px`;
+    diagram.style.height = `${Math.ceil((h + 24) * zoom)}px`;
+  } else {
+    diagram.style.width = '';
+    diagram.style.height = '';
+  }
   $('zoom-level').textContent = `${Math.round(zoom * 100)} %`;
   updateMinimapViewport();
 }
@@ -574,8 +753,10 @@ function zoomFit() {
 }
 
 function scheduleParse() {
+  if (!guardFoldPlaceholders()) return;
   setDirty(true);
   updateHighlight();
+  persistDraftSoon();
   clearTimeout(parseTimer);
   parseTimer = setTimeout(parse, 350);
 }
@@ -585,35 +766,33 @@ $('btn-zoom-out').addEventListener('click', () => { zoom = Math.max(zoom / 1.2, 
 $('btn-zoom-fit').addEventListener('click', zoomFit);
 
 function confirmDiscard() {
-  return !isDirty || window.confirm('Máš neuložené úpravy. Zahodit je a pokračovat?');
+  return !isDirty || window.confirm(t('confirmDiscard'));
 }
 async function open() {
   if (!confirmDiscard()) return;
   let file;
   try { file = await window.api.openFile(); }
-  catch (e) { setStatus(`<span class="err">Nelze otevřít soubor: ${escapeHtml(e.message)}</span>`); return; }
+  catch (e) { setStatus(`<span class="err">${escapeHtml(t('cannotOpenFile', { error: e.message }))}</span>`); return; }
   if (!file) return;
-  currentFile = file.filePath;
-  hideWelcome();
-  setEditorSource(file.content);
-  $('file-name').textContent = currentFile;
-  setDirty(false);
-  rememberRecent(currentFile);
-  window.api.watchFile(currentFile);
-  await parse();
-  zoomFit();
+  await adoptFile(file.filePath, file.content);
 }
 async function save(as) {
+  const snapshot = getEditorSource();
   let target;
-  try { target = await window.api.saveFile(as ? null : currentFile, getEditorSource()); }
-  catch (e) { setStatus(`<span class="err">Nelze uložit: ${escapeHtml(e.message)}</span>`); return; }
+  try { target = await window.api.saveFile(as ? null : currentFile, snapshot); }
+  catch (e) { setStatus(`<span class="err">${escapeHtml(t('cannotSave', { error: e.message }))}</span>`); return; }
   if (target) {
     currentFile = target;
+    currentExampleName = null;
     $('file-name').textContent = target;
-    setDirty(false);
+    lastSavedContent = snapshot;
+    baseContentHash = hashContent(snapshot);
+    // Edits made while the save dialog/write was in flight stay dirty.
+    setDirty(getEditorSource() !== snapshot);
     rememberRecent(currentFile);
     window.api.watchFile(currentFile);
-    setStatus(`Uloženo: ${escapeHtml(target)}`);
+    persistDraft();
+    setStatus(escapeHtml(t('savedTo', { path: target })));
   }
 }
 $('btn-open').addEventListener('click', open);
@@ -622,28 +801,36 @@ async function loadExample(name) {
   if (!confirmDiscard()) return;
   const example = await window.api.loadExample(name);
   currentFile = null;
+  currentExampleName = name;
+  resetPanelSelection();
   window.api.watchFile(null);
   hideWelcome();
   setEditorSource(example.content);
-  $('file-name').textContent = `${name}.dsl (příklad)`;
+  $('file-name').textContent = t('exampleLabel', { name });
+  lastSavedContent = example.content;
+  baseContentHash = hashContent(example.content);
   setDirty(false);
+  persistDraft();
   await parse();
   zoomFit();
 }
 document.querySelectorAll('[data-example]').forEach(btn =>
   btn.addEventListener('click', () => { closeMenus(); loadExample(btn.dataset.example); }));
 
-// toolbar dropdown menus (Export / Nedávné / Příklad)
+// toolbar dropdown menus
 const EXPORT_FORMATS = [
   ['svg', 'SVG'], ['png', 'PNG'], ['mermaid', 'Mermaid'],
   ['plantuml', 'PlantUML (C4)'], ['dot', 'Graphviz DOT'],
   ['json', 'Structurizr JSON'], ['websequencediagrams', 'WebSequenceDiagrams'],
-  ['ilograph', 'Ilograph (YAML)'], ['theme', 'Téma (JSON)'], ['dsl', 'DSL'],
+  ['ilograph', 'Ilograph (YAML)'], ['theme', null], ['dsl', 'DSL'],
 ];
-$('export-menu').innerHTML = EXPORT_FORMATS.map(([format, label]) =>
-  `<button data-export="${format}">${label}</button>`).join('');
-$('export-menu').querySelectorAll('[data-export]').forEach(btn =>
-  btn.addEventListener('click', () => { closeMenus(); doExport(btn.dataset.export); }));
+function renderExportMenu() {
+  $('export-menu').innerHTML = EXPORT_FORMATS.map(([format, label]) =>
+    `<button data-export="${format}">${label || t('themeJson')}</button>`).join('');
+  $('export-menu').querySelectorAll('[data-export]').forEach(btn =>
+    btn.addEventListener('click', () => { closeMenus(); doExport(btn.dataset.export); }));
+}
+renderExportMenu();
 function closeMenus() {
   document.querySelectorAll('.menu').forEach(m => { m.hidden = true; });
 }
@@ -679,7 +866,7 @@ async function exportPng() {
   URL.revokeObjectURL(url);
   const base64 = canvas.toDataURL('image/png').split(',')[1];
   const saved = await window.api.saveBinary(`${view.key}.png`, base64);
-  if (saved) setStatus(`Exportováno: ${escapeHtml(saved)}`);
+  if (saved) setStatus(escapeHtml(t('exportedTo', { path: saved })));
 }
 
 async function doExport(format) {
@@ -687,9 +874,9 @@ async function doExport(format) {
   try {
     if (format === 'png') { await exportPng(); return; }
     const saved = await window.api.exportDiagram(format, getEditorSource(), currentFile, currentViewKey);
-    if (saved) setStatus(`Exportováno: ${escapeHtml(saved)}`);
+    if (saved) setStatus(escapeHtml(t('exportedTo', { path: saved })));
   } catch (e) {
-    setStatus(`<span class="err">Export selhal: ${escapeHtml(e.message)}</span>`);
+    setStatus(`<span class="err">${escapeHtml(t('exportFailed', { error: e.message }))}</span>`);
   }
 }
 
@@ -705,13 +892,13 @@ function loadJsonSet(key) {
 const collapsedDirs = loadJsonSet('collapsedDirs');
 const collapsedFiles = loadJsonSet('collapsedFiles');
 function persistCollapsed() {
-  localStorage.setItem('collapsedDirs', JSON.stringify([...collapsedDirs]));
-  localStorage.setItem('collapsedFiles', JSON.stringify([...collapsedFiles]));
+  lsSet('collapsedDirs', JSON.stringify([...collapsedDirs]));
+  lsSet('collapsedFiles', JSON.stringify([...collapsedFiles]));
 }
 function setSidebarVisible(visible) {
   $('sidebar').hidden = !visible;
   $('activity-explorer').classList.toggle('active', visible);
-  localStorage.setItem('sidebarVisible', visible ? '1' : '0');
+  lsSet('sidebarVisible', visible ? '1' : '0');
 }
 function toggleSidebar() {
   if ($('sidebar').hidden && !folderData) { openFolder(); return; }
@@ -719,6 +906,34 @@ function toggleSidebar() {
 }
 
 
+function elementAncestors(id) {
+  const byId = new Map(currentModel.elements.map(e => [e.id, e]));
+  const out = [];
+  let cur = byId.get(id);
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    if (cur.parentId) { out.push(cur.parentId); cur = byId.get(cur.parentId); }
+    else if (cur.instanceOf) { out.push(cur.instanceOf); cur = byId.get(cur.instanceOf); }
+    else break;
+  }
+  return out;
+}
+/** True when `visibleId` in a diagram represents `elementId` (itself,
+ *  an ancestor, or the element an instance stands for) or vice versa. */
+function represents(visibleId, elementId) {
+  return visibleId === elementId ||
+    elementAncestors(elementId).includes(visibleId) ||
+    elementAncestors(visibleId).includes(elementId);
+}
+function viewContainsElement(view, id) {
+  return (view.memberElements || []).includes(id) ||
+    (view.representedElements || []).includes(id);
+}
+function viewContainsRelationship(view, id) {
+  return (view.memberRelationships || []).includes(id) ||
+    (view.representedRelationships || []).includes(id);
+}
 function panelHighlights() {
   const hl = { elements: new Map(), relationships: new Set(), views: new Set() };
   if (!panelSelection) return hl;
@@ -726,10 +941,12 @@ function panelHighlights() {
   if (kind === 'element') {
     hl.elements.set(id, 'sel');
     for (const r of currentModel.relationships) {
-      if (r.sourceId === id || r.destinationId === id) hl.relationships.add(r.id);
+      if (represents(r.sourceId, id) || represents(r.destinationId, id)) {
+        hl.relationships.add(r.id);
+      }
     }
     for (const v of currentViews) {
-      if ((v.memberElements || []).includes(id)) hl.views.add(v.key);
+      if (viewContainsElement(v, id)) hl.views.add(v.key);
     }
   } else if (kind === 'relationship') {
     const rel = currentModel.relationships.find(r => r.id === id);
@@ -737,15 +954,24 @@ function panelHighlights() {
       hl.elements.set(rel.sourceId, 'start');
       hl.elements.set(rel.destinationId, 'end');
       hl.relationships.add(id);
+      // implied counterparts of the same endpoints highlight too
+      for (const r of currentModel.relationships) {
+        if (represents(r.sourceId, rel.sourceId) &&
+            represents(r.destinationId, rel.destinationId)) hl.relationships.add(r.id);
+      }
       for (const v of currentViews) {
-        if ((v.memberRelationships || []).includes(id)) hl.views.add(v.key);
+        if (viewContainsRelationship(v, id)) hl.views.add(v.key);
       }
     }
   } else if (kind === 'view') {
     const view = currentViews.find(v => v.key === id);
     if (view) {
       for (const eid of view.memberElements || []) hl.elements.set(eid, 'related');
+      for (const eid of view.representedElements || []) {
+        if (!hl.elements.has(eid)) hl.elements.set(eid, 'related');
+      }
       for (const rid of view.memberRelationships || []) hl.relationships.add(rid);
+      for (const rid of view.representedRelationships || []) hl.relationships.add(rid);
       hl.views.add(id);
     }
   }
@@ -794,11 +1020,17 @@ function renderModelSections(file, matchingViews, query) {
     (r.description || '').toLowerCase().includes(query));
   const objects = limited('objects', elements, e =>
     `<button class="tree-item${hl.elements.has(e.id) ? ' hl-' + hl.elements.get(e.id) : ''}"
-       data-element="${escapeHtml(e.id)}" title="${escapeHtml(e.id)} · ${escapeHtml(e.type)}">${escapeHtml(e.name)}</button>`);
+       data-element="${escapeHtml(e.id)}" title="${escapeHtml(e.id)} · ${escapeHtml(e.type === 'reference' ? t('referenceType') : e.type)}">${escapeHtml(e.name)}</button>`);
   const rels = limited('relationships', relationships, r =>
     `<button class="tree-item${hl.relationships.has(r.id) ? ' hl-related' : ''}"
        data-relationship="${escapeHtml(r.id)}">${escapeHtml(nameOf(r.sourceId))} → ${escapeHtml(nameOf(r.destinationId))}${r.description ? ` <span class="ws-name">${escapeHtml(r.description)}</span>` : ''}</button>`);
-  const panelViews = matchingViews.length ? matchingViews : (currentModel.scannedViews || []);
+  const allPanelViews = matchingViews.length ? matchingViews : (currentModel.scannedViews || []);
+  const panelViews = allPanelViews.filter(v => !query ||
+    (v.title || '').toLowerCase().includes(query) ||
+    (v.key || '').toLowerCase().includes(query) ||
+    (v.type || '').toLowerCase().includes(query));
+  const includes = (currentModel.includes || []).filter(inc =>
+    !query || inc.toLowerCase().includes(query));
   const views = limited('views', panelViews, v =>
     `<button class="tree-item tree-view${currentViewKey === v.key ? ' active' : ''}${hl.views.has(v.key) ? ' hl-related' : ''}"
        data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(v.key)}"
@@ -807,20 +1039,25 @@ function renderModelSections(file, matchingViews, query) {
     + (currentModel.scanned ? `<div class="tree-scanned-note">${t('scannedNote')}</div>` : '')
     + section('objects', t('objects'), elements.length, currentModel.elements.length, objects)
     + section('relationships', t('relationships'), relationships.length, currentModel.relationships.length, rels)
-    + section('views', t('views'), panelViews.length, Math.max(currentViews.length, panelViews.length), views)
+    + section('views', t('views'), panelViews.length, Math.max(currentViews.length, allPanelViews.length), views)
+    + (includes.length
+      ? section('includes', t('includes'), includes.length, (currentModel.includes || []).length,
+          includes.map(inc => `<div class="tree-item" title="!include ${escapeHtml(inc)}">${escapeHtml(inc)}</div>`).join(''))
+      : '')
     + '</div>';
 }
 
 async function revealElementInDiagram(id) {
   const inCurrent = () => $('diagram').querySelector(`.node[data-id="${CSS.escape(id)}"]`);
   if (!inCurrent()) {
-    const view = currentViews.find(v => (v.memberElements || []).includes(id));
+    const view = currentViews.find(v => viewContainsElement(v, id));
     if (view) {
       currentViewKey = view.key;
       await showView();
     }
   }
   selectedElementId = id;
+  selectedRelationshipId = null;
   applySelection();
   const node = inCurrent();
   if (node) node.scrollIntoView({ block: 'center', inline: 'center' });
@@ -829,17 +1066,59 @@ async function revealElementInDiagram(id) {
 function renderModelPanel() {
   const tree = $('model-tree');
   if (!tree) return;
+  const scrollTop = tree.scrollTop;
   const query = ($('model-search').value || '').trim().toLowerCase();
   const file = { filePath: currentFile };
   tree.innerHTML = renderModelSections(file, currentViews, query);
   bindModelSectionHandlers(tree);
+  tree.scrollTop = scrollTop;
+}
+/**
+ * Switch the displayed view in memory only: never re-reads the file,
+ * never asks to discard unsaved edits. Works for examples, drafts and
+ * unsaved documents alike.
+ */
+async function switchViewInMemory(viewKey) {
+  panelSelection = { kind: 'view', id: viewKey };
+  currentViewKey = viewKey;
+  await showView();
+  if (currentViews.some(v => v.key === viewKey)) zoomFit();
+  renderModelPanel();
+  renderFileTree();
+}
+function edgeMatchesRelationship(edge, rel) {
+  if (!rel) return false;
+  if (edge.dataset.id && edge.dataset.id === rel.id) return true;
+  return represents(edge.dataset.source, rel.sourceId) &&
+    represents(edge.dataset.destination, rel.destinationId);
+}
+async function revealRelationshipInDiagram(id) {
+  const rel = currentModel.relationships.find(r => r.id === id);
+  selectedRelationshipId = id;
+  selectedElementId = null;
+  const findEdge = () => [...$('diagram').querySelectorAll('.edge')]
+    .find(e => edgeMatchesRelationship(e, rel));
+  if (!findEdge()) {
+    const view = currentViews.find(v => viewContainsRelationship(v, id));
+    if (view && view.key !== currentViewKey) {
+      currentViewKey = view.key;
+      await showView();
+    }
+  }
+  applySelection();
+  const edge = findEdge();
+  if (edge) {
+    edge.scrollIntoView({ block: 'center', inline: 'center' });
+    setStatus(escapeHtml(t('relationshipHighlighted')));
+  }
+  return !!edge;
 }
 function bindModelSectionHandlers(tree) {
   tree.querySelectorAll('[data-section]').forEach(btn => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.section;
       collapsedSections.has(key) ? collapsedSections.delete(key) : collapsedSections.add(key);
-      try { localStorage.setItem('collapsedSections', JSON.stringify([...collapsedSections])); } catch {}
+      try { lsSet('collapsedSections', JSON.stringify([...collapsedSections])); } catch {}
       renderModelPanel();
     });
   });
@@ -853,17 +1132,14 @@ function bindModelSectionHandlers(tree) {
     btn.addEventListener('dblclick', () => goToDefinition(btn.dataset.element));
   });
   tree.querySelectorAll('[data-relationship]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       panelSelection = { kind: 'relationship', id: btn.dataset.relationship };
       renderModelPanel();
+      await revealRelationshipInDiagram(btn.dataset.relationship);
     });
   });
   tree.querySelectorAll('[data-panel-view]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      panelSelection = { kind: 'view', id: btn.dataset.panelView };
-      openFolderFile(currentFile, btn.dataset.panelView);
-      renderModelPanel();
-    });
+    btn.addEventListener('click', () => switchViewInMemory(btn.dataset.panelView));
   });
   tree.querySelectorAll('[data-show-all]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -875,30 +1151,39 @@ function bindModelSectionHandlers(tree) {
 function setModelPanelVisible(visible) {
   $('model-panel').hidden = !visible;
   $('activity-model').classList.toggle('active', visible);
-  localStorage.setItem('modelPanelVisible', visible ? '1' : '0');
+  lsSet('modelPanelVisible', visible ? '1' : '0');
   if (visible) renderModelPanel();
 }
 
 function renderFileTree() {
   const tree = $('file-tree');
+  const scrollTop = tree.scrollTop;
   const query = $('folder-search').value.trim().toLowerCase();
   if (!folderData) {
     tree.innerHTML = `<div class="tree-dir">${t('noFolder')}</div>`;
     return;
   }
   const parts = [];
+  if (folderData.truncated) {
+    parts.push(`<div class="tree-dir">${escapeHtml(t('folderTruncated', { limit: folderData.limit || 500 }))}</div>`);
+  }
   let lastDir = null;
   for (const file of folderData.files) {
+    const matchingViews = (file.views || []).filter(v => !query ||
+      (v.title || '').toLowerCase().includes(query) ||
+      (v.key || '').toLowerCase().includes(query) ||
+      (v.type || '').toLowerCase().includes(query));
     const fileMatches = !query ||
       file.relativePath.toLowerCase().includes(query) ||
-      (file.workspaceName || '').toLowerCase().includes(query);
+      (file.workspaceName || '').toLowerCase().includes(query) ||
+      matchingViews.length > 0;
     if (!fileMatches) continue;
     const dirKey = file.directory || '';
     if (file.directory !== lastDir) {
       lastDir = file.directory;
       const dirCollapsed = !query && collapsedDirs.has(dirKey);
       parts.push(`<button class="tree-dir tree-toggle" data-dir="${escapeHtml(dirKey)}"
-        title="Sbalit/rozbalit adresář">${dirCollapsed ? '▸' : '▾'} ${escapeHtml(file.directory || folderData.root.split(/[\\/]/).pop())}</button>`);
+        title="${escapeHtml(t('collapseExpandDir'))}">${dirCollapsed ? '▸' : '▾'} ${escapeHtml(file.directory || folderData.root.split(/[\\/]/).pop())}</button>`);
     }
     if (!query && collapsedDirs.has(dirKey)) continue;
     const isActive = currentFile === file.filePath;
@@ -906,47 +1191,25 @@ function renderFileTree() {
       <button class="tree-file${isActive ? ' active' : ''}" data-file="${escapeHtml(file.filePath)}">
         ${escapeHtml(file.name)}${file.isFragment ? ' <span class="ws-name">(include)</span>' : ''}
         ${file.workspaceName && !file.isFragment ? `<span class="ws-name">${escapeHtml(file.workspaceName)}</span>` : ''}
-        ${file.isFragment && file.includedBy.length ? `<span class="ws-name">zahrnuto v ${escapeHtml(file.includedBy.join(', '))}</span>` : ''}
+        ${file.isFragment && file.includedBy.length ? `<span class="ws-name">${escapeHtml(t('includedIn'))} ${escapeHtml(file.includedBy.join(', '))}</span>` : ''}
         ${file.error ? `<span class="file-error">${escapeHtml(file.error)}</span>` : ''}
       </button>
     </div>`);
+    // When searching, matching views are listed under their file and
+    // open that file at that view.
+    if (query) {
+      for (const view of matchingViews) {
+        parts.push(`<button class="tree-item tree-view${isActive && currentViewKey === view.key ? ' active' : ''}"
+          data-file="${escapeHtml(file.filePath)}" data-view="${escapeHtml(view.key)}"
+          title="${escapeHtml(view.type)}">${escapeHtml(view.title)}</button>`);
+      }
+    }
   }
   tree.innerHTML = parts.length ? parts.join('')
     : `<div class="tree-dir">${t('noDslFiles')}</div>`;
   tree.querySelectorAll('[data-file]').forEach(btn => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.panelView) {
-        panelSelection = { kind: 'view', id: btn.dataset.panelView };
-      }
       openFolderFile(btn.dataset.file, btn.dataset.view || null);
-    });
-  });
-  tree.querySelectorAll('[data-section]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.section;
-      collapsedSections.has(key) ? collapsedSections.delete(key) : collapsedSections.add(key);
-      try { localStorage.setItem('collapsedSections', JSON.stringify([...collapsedSections])); } catch {}
-      renderFileTree();
-    });
-  });
-  tree.querySelectorAll('[data-show-all]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      expandedSections.add(btn.dataset.showAll);
-      renderFileTree();
-    });
-  });
-  tree.querySelectorAll('[data-element]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      panelSelection = { kind: 'element', id: btn.dataset.element };
-      selectedElementId = btn.dataset.element;
-      applySelection();
-      renderFileTree();
-    });
-  });
-  tree.querySelectorAll('[data-relationship]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      panelSelection = { kind: 'relationship', id: btn.dataset.relationship };
-      renderFileTree();
     });
   });
   tree.querySelectorAll('[data-dir]').forEach(btn => {
@@ -956,41 +1219,25 @@ function renderFileTree() {
       persistCollapsed(); renderFileTree();
     });
   });
-  tree.querySelectorAll('[data-caret]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.caret;
-      if (collapsedFiles.has(key)) collapsedFiles.delete(key); else collapsedFiles.add(key);
-      persistCollapsed(); renderFileTree();
-    });
-  });
+  tree.scrollTop = scrollTop;
 }
 
 async function openFolderFile(filePath, viewKey) {
-  // Clicking another view of the already-open file must not re-read
-  // and re-parse the whole workspace.
-  if (filePath === currentFile && !isDirty) {
-    if (viewKey) currentViewKey = viewKey;
-    await showView();
-    zoomFit();
-    renderFileTree();
+  if (!filePath) return;
+  // Clicking another view of the already-open file switches in memory:
+  // no re-read, no discard prompt, unsaved edits stay put.
+  if (filePath === currentFile) {
+    if (viewKey) await switchViewInMemory(viewKey);
+    else { renderFileTree(); renderModelPanel(); }
     return;
   }
   if (!confirmDiscard()) return;
   try {
     const file = await window.api.readFolderFile(filePath);
-    currentFile = file.filePath;
-    hideWelcome();
-    rememberRecent(currentFile);
-    window.api.watchFile(currentFile);
-    setEditorSource(file.content);
-    $('file-name').textContent = file.filePath;
-    setDirty(false);
-    if (viewKey) currentViewKey = viewKey;
-    await parse();
-    zoomFit();
+    await adoptFile(file.filePath, file.content, viewKey);
     renderFileTree();
   } catch (e) {
-    setStatus(`<span class="err">Nelze otevřít soubor: ${escapeHtml(e.message)}</span>`);
+    setStatus(`<span class="err">${escapeHtml(t('cannotOpenFile', { error: e.message }))}</span>`);
   }
 }
 
@@ -1004,7 +1251,8 @@ function applyFolder(data) {
   $('folder-name').textContent = data.root;
   $('folder-name').title = data.root;
   renderFileTree();
-  setStatus(`Složka ${escapeHtml(data.root)}: ${data.files.length} DSL souborů.`);
+  setStatus(escapeHtml(t('folderStatus', { root: data.root, count: data.files.length })) +
+    (data.truncated ? ` ${escapeHtml(t('folderTruncated', { limit: data.limit || 500 }))}` : ''));
   const first = data.files.find(f => f.name.toLowerCase() === 'workspace.dsl' && !f.directory)
     || data.files[0];
   if (first) openFolderFile(first.filePath, null);
@@ -1012,7 +1260,12 @@ function applyFolder(data) {
 $('btn-open-folder').addEventListener('click', openFolder);
 $('btn-rescan').addEventListener('click', async () => {
   const data = await window.api.rescanFolder();
-  if (data) { folderData = data; renderFileTree(); setStatus(`Složka znovu načtena: ${data.files.length} DSL souborů.`); }
+  if (data) {
+    folderData = data;
+    renderFileTree();
+    setStatus(escapeHtml(t('folderRescanned', { count: data.files.length })) +
+      (data.truncated ? ` ${escapeHtml(t('folderTruncated', { limit: data.limit || 500 }))}` : ''));
+  }
 });
 $('btn-close-folder').addEventListener('click', () => setSidebarVisible(false));
 $('activity-explorer').addEventListener('click', toggleSidebar);
@@ -1024,8 +1277,24 @@ applyI18n();
 $('language-select').value = currentLang;
 $('language-select').addEventListener('change', (e) => {
   currentLang = e.target.value;
-  localStorage.setItem('language', currentLang);
+  lsSet('language', currentLang);
   applyI18n();
+  if (window.api.setLanguage) window.api.setLanguage(currentLang);
+  renderExportMenu();
+  renderRecent();
+  if (!folderData) $('folder-name').textContent = t('folderDefault');
+  if (!updateAvailable) $('settings-update-status').textContent = t('updateAutoNote');
+  localizeFindBar();
+  setDirty(isDirty);
+  if (lastStats) $('status-stats').textContent = t('statsLine', lastStats);
+  renderStatusVersion();
+  renderProblems();
+  updateCursorStatus();
+  if (!currentFile && currentExampleName) {
+    $('file-name').textContent = t('exampleLabel', { name: currentExampleName });
+  } else if (!currentFile && !currentExampleName && $('welcome').hidden) {
+    $('file-name').textContent = t('draftLabel');
+  }
   renderFileTree();
   renderModelPanel();
   parse();
@@ -1048,7 +1317,7 @@ $('activity-settings').addEventListener('click', () => openSettings('general'));
   });
   document.addEventListener('mouseup', () => {
     if (!resizing) return;
-    localStorage.setItem('sidebarWidth', String($('sidebar').offsetWidth));
+    lsSet('sidebarWidth', String($('sidebar').offsetWidth));
     resizing = null;
   });
 })();
@@ -1077,23 +1346,22 @@ function manualLayoutsForCurrentFile() {
     return all[currentFile || 'draft'] || {};
   } catch { return {}; }
 }
-function saveManualPosition(viewKey, elementId, x, y) {
+function saveManualPositions(viewKey, positions) {
   let all = {};
   try { all = JSON.parse(localStorage.getItem('manualLayouts') || '{}'); } catch {}
   const fileKey = currentFile || 'draft';
   all[fileKey] = all[fileKey] || {};
-  all[fileKey][viewKey] = all[fileKey][viewKey] || {};
-  all[fileKey][viewKey][elementId] = { x: Math.round(x), y: Math.round(y) };
-  localStorage.setItem('manualLayouts', JSON.stringify(all));
+  all[fileKey][viewKey] = { ...(all[fileKey][viewKey] || {}), ...positions };
+  lsSet('manualLayouts', JSON.stringify(all));
 }
 async function resetLayout() {
   let all = {};
   try { all = JSON.parse(localStorage.getItem('manualLayouts') || '{}'); } catch {}
   const fileKey = currentFile || 'draft';
   if (all[fileKey]) delete all[fileKey][currentViewKey];
-  localStorage.setItem('manualLayouts', JSON.stringify(all));
+  lsSet('manualLayouts', JSON.stringify(all));
   await parse();
-  setStatus('Ruční rozmístění pohledu zrušeno, použit automatický layout.');
+  setStatus(escapeHtml(t('manualLayoutReset')));
 }
 $('btn-reset-layout').addEventListener('click', resetLayout);
 (() => {
@@ -1124,44 +1392,72 @@ $('btn-reset-layout').addEventListener('click', resetLayout);
     const drag = nodeDrag;
     nodeDrag = null;
     if (!drag.moved) return;
-    saveManualPosition(currentViewKey, drag.id,
-      Math.max(0, drag.origX + (drag.dx || 0)),
-      Math.max(0, drag.origY + (drag.dy || 0)));
+    const view = currentViews.find(v => v.key === currentViewKey);
+    const positions = {};
+    if (!view || view.type !== 'deployment') {
+      // Pin every visible node at its current (shifted) coordinates.
+      // Automatic layout shifts content onto the canvas; once any manual
+      // position exists the renderer keeps coordinates verbatim, so
+      // saving only the dragged node would shift the whole diagram by
+      // that offset on the first drag.
+      $('diagram').querySelectorAll('.node').forEach(n => {
+        positions[n.dataset.id] = {
+          x: Math.round(Number(n.dataset.x)),
+          y: Math.round(Number(n.dataset.y)),
+        };
+      });
+    }
+    positions[drag.id] = {
+      x: Math.round(Math.max(0, drag.origX + (drag.dx || 0))),
+      y: Math.round(Math.max(0, drag.origY + (drag.dy || 0))),
+    };
+    saveManualPositions(currentViewKey, positions);
     await parse();
-    setStatus(`Prvek ${escapeHtml(drag.id)} přesunut, pozice uložena pro tento pohled.`);
+    setStatus(escapeHtml(t('elementMoved', { id: drag.id })));
   });
 })();
 
 // --------------------------------- selection: highlight connected parts
-let selectedElementId = null;
 function applySelection() {
   const diagram = $('diagram');
   const nodes = diagram.querySelectorAll('.node');
   const edges = diagram.querySelectorAll('.edge');
   const labels = diagram.querySelectorAll('.edge-label');
-  if (!selectedElementId) {
+  if (!selectedElementId && !selectedRelationshipId) {
     nodes.forEach(n => n.classList.remove('dim', 'selected', 'connected'));
     edges.forEach(e => e.classList.remove('dim', 'highlight'));
     labels.forEach(l => l.classList.remove('dim'));
     return;
   }
-  const connected = new Set([selectedElementId]);
+  const rel = selectedRelationshipId
+    ? currentModel.relationships.find(r => r.id === selectedRelationshipId)
+    : null;
+  const connected = new Set();
   edges.forEach(e => {
-    const hit = e.dataset.source === selectedElementId ||
-      e.dataset.destination === selectedElementId;
+    const hit = rel
+      ? edgeMatchesRelationship(e, rel)
+      : represents(e.dataset.source, selectedElementId) ||
+        represents(e.dataset.destination, selectedElementId);
     e.classList.toggle('highlight', hit);
     e.classList.toggle('dim', !hit);
     if (hit) { connected.add(e.dataset.source); connected.add(e.dataset.destination); }
   });
   labels.forEach(l => {
-    const hit = l.dataset.source === selectedElementId ||
-      l.dataset.destination === selectedElementId;
+    const hit = rel
+      ? represents(l.dataset.source, rel.sourceId) &&
+        represents(l.dataset.destination, rel.destinationId)
+      : represents(l.dataset.source, selectedElementId) ||
+        represents(l.dataset.destination, selectedElementId);
     l.classList.toggle('dim', !hit);
   });
+  const selectedAncestors = selectedElementId ? elementAncestors(selectedElementId) : [];
   nodes.forEach(n => {
-    n.classList.toggle('selected', n.dataset.id === selectedElementId);
-    n.classList.toggle('connected', n.dataset.id !== selectedElementId && connected.has(n.dataset.id));
-    n.classList.toggle('dim', !connected.has(n.dataset.id));
+    const isSelected = rel
+      ? represents(n.dataset.id, rel.sourceId) || represents(n.dataset.id, rel.destinationId)
+      : n.dataset.id === selectedElementId || selectedAncestors.includes(n.dataset.id);
+    n.classList.toggle('selected', isSelected);
+    n.classList.toggle('connected', !isSelected && connected.has(n.dataset.id));
+    n.classList.toggle('dim', !isSelected && !connected.has(n.dataset.id));
   });
 }
 (() => {
@@ -1172,14 +1468,46 @@ function applySelection() {
   $('diagram').addEventListener('click', (e) => {
     if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
     const node = e.target.closest('.node');
-    selectedElementId = node
-      ? (selectedElementId === node.dataset.id ? null : node.dataset.id)
-      : null;
-    applySelection();
-    if (selectedElementId) {
-      const count = $('diagram').querySelectorAll('.edge.highlight').length;
-      setStatus(`Vybrán prvek ${escapeHtml(selectedElementId)} — zvýrazněno ${count} spojnic a navázaných prvků. Kliknutím mimo výběr zrušíš.`);
+    const edge = e.target.closest('.edge, .edge-label');
+    if (node) {
+      const id = node.dataset.id;
+      selectedElementId = selectedElementId === id ? null : id;
+      selectedRelationshipId = null;
+      panelSelection = selectedElementId ? { kind: 'element', id } : null;
+      applySelection();
+      renderModelPanel();
+      if (selectedElementId) {
+        const count = $('diagram').querySelectorAll('.edge.highlight').length;
+        setStatus(escapeHtml(t('selectedElementStatus', { id, count })));
+      }
+      return;
     }
+    if (edge) {
+      // Resolve the clicked edge to a model relationship (exact id,
+      // dynamic/implied/ancestor-mapped endpoints as fallback).
+      const rel = currentModel.relationships.find(r => edge.dataset.id && r.id === edge.dataset.id) ||
+        currentModel.relationships.find(r => !r.implied &&
+          represents(edge.dataset.source, r.sourceId) &&
+          represents(edge.dataset.destination, r.destinationId)) ||
+        currentModel.relationships.find(r =>
+          represents(edge.dataset.source, r.sourceId) &&
+          represents(edge.dataset.destination, r.destinationId));
+      if (rel) {
+        selectedRelationshipId = selectedRelationshipId === rel.id ? null : rel.id;
+        selectedElementId = null;
+        panelSelection = selectedRelationshipId
+          ? { kind: 'relationship', id: rel.id } : null;
+        applySelection();
+        renderModelPanel();
+        if (selectedRelationshipId) setStatus(escapeHtml(t('relationshipHighlighted')));
+        return;
+      }
+    }
+    selectedElementId = null;
+    selectedRelationshipId = null;
+    panelSelection = null;
+    applySelection();
+    renderModelPanel();
   });
 })();
 
@@ -1214,13 +1542,16 @@ renderRecent();
 // auto-reload when the file changes on disk (phase 5)
 window.api.onFileChanged(async ({ filePath, content }) => {
   if (filePath !== currentFile || content === getEditorSource()) return;
+  if (content === lastSavedContent) return; // our own save echoing back
   if (isDirty) {
-    setStatus('Soubor se změnil na disku, ale máš neuložené úpravy — auto-reload přeskočen.');
+    setStatus(escapeHtml(t('fileChangedDirty')));
     return;
   }
   setEditorSource(content);
+  lastSavedContent = content;
+  baseContentHash = hashContent(content);
   await parse();
-  setStatus(`Auto-reload: ${escapeHtml(filePath)}`);
+  setStatus(escapeHtml(t('autoReloaded', { path: filePath })));
 });
 
 // ------------------------------------------------------------- settings
@@ -1236,7 +1567,7 @@ function applyTheme() {
 themeMedia.addEventListener('change', applyTheme);
 document.querySelectorAll('input[name="theme"]').forEach(radio => {
   radio.addEventListener('change', () => {
-    localStorage.setItem('theme', radio.value);
+    lsSet('theme', radio.value);
     applyTheme();
   });
 });
@@ -1261,19 +1592,19 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); openSettings('general'); }
 });
 $('btn-settings-check').addEventListener('click', async () => {
-  $('settings-update-status').textContent = 'Kontroluji aktualizace…';
+  $('settings-update-status').textContent = t('checkingUpdates');
   await window.api.checkUpdate();
 });
 $('btn-settings-install').addEventListener('click', async () => {
   $('btn-settings-install').disabled = true;
-  $('settings-update-status').textContent = 'Stahuji aktualizaci…';
+  $('settings-update-status').textContent = t('downloadingUpdate');
   try {
     const result = await window.api.installUpdate();
     $('settings-update-status').textContent = result.message;
     $('btn-settings-install').hidden = true;
   } catch (e) {
     $('btn-settings-install').disabled = false;
-    $('settings-update-status').textContent = `Aktualizace selhala: ${e.message}`;
+    $('settings-update-status').textContent = t('updateFailed', { error: e.message });
   }
 });
 applyTheme();
@@ -1286,51 +1617,59 @@ function showUpdateBanner(text, canInstall) {
   $('btn-install-update').disabled = false;
   $('update-banner').hidden = false;
 }
+function updateStatusMessage(status) {
+  if (status.messageKey) return t(status.messageKey, status.messageParams || {});
+  return status.message || t('updateCheckFailed');
+}
 window.api.onUpdateStatus((status) => {
   const versionStatus = $('settings-update-status');
   if (status.status === 'update-available') {
-    versionStatus.textContent = `Je dostupná nová verze ${status.latestVersion} (máš ${status.currentVersion}).` +
-      (status.asset ? '' : ' ' + (status.message || ''));
+    versionStatus.textContent = t('updateAvailable',
+      { latest: status.latestVersion, current: status.currentVersion }) +
+      (status.asset ? '' : ' ' + updateStatusMessage(status));
     $('btn-settings-install').hidden = !status.asset;
     $('btn-settings-install').disabled = false;
   } else if (status.status === 'up-to-date') {
-    versionStatus.textContent = `Máš nejnovější verzi (${status.currentVersion}).`;
+    versionStatus.textContent = t('latestVersion', { version: status.currentVersion });
     $('btn-settings-install').hidden = true;
   } else if (status.manual || status.status === 'error') {
-    versionStatus.textContent = status.message || 'Kontrola verze selhala.';
+    versionStatus.textContent = updateStatusMessage(status);
   }
   if (status.status === 'update-available') {
     updateAvailable = true;
     updateVersion = status.latestVersion;
     renderStatusVersion();
     showUpdateBanner(
-      `Je dostupná nová verze ${status.latestVersion} (máš ${status.currentVersion}).` +
-      (status.asset ? '' : ' ' + (status.message || '')),
+      t('updateAvailable', { latest: status.latestVersion, current: status.currentVersion }) +
+      (status.asset ? '' : ' ' + updateStatusMessage(status)),
       !!status.asset);
   } else if (status.manual) {
-    if (status.status === 'up-to-date') setStatus(`Máš nejnovější verzi (${status.currentVersion}).`);
-    else setStatus(`<span class="err">${escapeHtml(status.message || 'Kontrola verze selhala.')}</span>`);
+    if (status.status === 'up-to-date') {
+      setStatus(escapeHtml(t('latestVersion', { version: status.currentVersion })));
+    } else {
+      setStatus(`<span class="err">${escapeHtml(updateStatusMessage(status))}</span>`);
+    }
   }
 });
 window.api.onUpdateProgress((percent) => {
-  $('update-text').textContent = `Stahuji aktualizaci… ${percent} %`;
-  $('settings-update-status').textContent = `Stahuji aktualizaci… ${percent} %`;
+  $('update-text').textContent = t('downloadingUpdatePct', { percent });
+  $('settings-update-status').textContent = t('downloadingUpdatePct', { percent });
 });
 async function checkUpdate() {
-  setStatus('Kontroluji aktualizace…');
+  setStatus(escapeHtml(t('checkingUpdates')));
   await window.api.checkUpdate();
 }
 $('btn-dismiss-update').addEventListener('click', () => { $('update-banner').hidden = true; });
 $('btn-install-update').addEventListener('click', async () => {
   $('btn-install-update').disabled = true;
-  $('update-text').textContent = 'Stahuji aktualizaci…';
+  $('update-text').textContent = t('downloadingUpdate');
   try {
     const result = await window.api.installUpdate();
     $('update-text').textContent = result.message;
     $('btn-install-update').style.display = 'none';
   } catch (e) {
     $('btn-install-update').disabled = false;
-    $('update-text').textContent = `Aktualizace selhala: ${e.message}`;
+    $('update-text').textContent = t('updateFailed', { error: e.message });
   }
 });
 
@@ -1360,7 +1699,7 @@ $('divider').addEventListener('mousedown', (e) => {
   const up = () => {
     document.removeEventListener('mousemove', move);
     document.removeEventListener('mouseup', up);
-    localStorage.setItem('editorWidth', String(pane.offsetWidth));
+    lsSet('editorWidth', String(pane.offsetWidth));
   };
   document.addEventListener('mousemove', move);
   document.addEventListener('mouseup', up);
@@ -1373,7 +1712,7 @@ function setLayoutMode(mode) {
   for (const m of ['editor', 'split', 'diagram']) {
     $(`layout-${m}`).classList.toggle('active', m === mode);
   }
-  localStorage.setItem('layoutMode', mode);
+  lsSet('layoutMode', mode);
   if (mode !== 'editor') requestAnimationFrame(() => { applyZoom(); });
 }
 for (const m of ['editor', 'split', 'diagram']) {
@@ -1394,7 +1733,7 @@ function updateCursorStatus() {
   const column = pos - before.lastIndexOf('\n');
   const visible = visibleLines();
   const orig = visible[lineIndex] ? visible[lineIndex].orig : lineIndex + 1;
-  $('status-cursor').textContent = `Řádek ${orig}, sloupec ${column}`;
+  $('status-cursor').textContent = t('cursorPos', { line: orig, column });
 }
 for (const event of ['keyup', 'click', 'select']) {
   editor.addEventListener(event, () => { updateCursorStatus(); scheduleHighlight(); });
@@ -1404,8 +1743,8 @@ for (const event of ['keyup', 'click', 'select']) {
 $('problems-toggle').addEventListener('click', () => {
   const panel = $('problems');
   panel.classList.toggle('collapsed');
-  $('problems-toggle').firstChild.textContent =
-    panel.classList.contains('collapsed') ? '▸ Problémy ' : '▾ Problémy ';
+  $('problems-arrow').textContent =
+    panel.classList.contains('collapsed') ? '▸' : '▾';
 });
 document.querySelectorAll('[data-problems-filter]').forEach(btn =>
   btn.addEventListener('click', () => {
@@ -1425,8 +1764,8 @@ function renderStatusVersion() {
     ? `v${appVersion} → ${updateVersion} ⬆` : `v${appVersion}`;
   btn.classList.toggle('update', !!updateVersion);
   btn.title = updateVersion
-    ? `Je dostupná verze ${updateVersion} — klikni pro aktualizaci`
-    : 'Verze a aktualizace';
+    ? t('updateAvailableTitle', { version: updateVersion })
+    : t('versionAndUpdates');
 }
 
 // ------------------------------------------------- welcome screen
@@ -1454,7 +1793,7 @@ document.addEventListener('drop', async (e) => {
   if (!file) return;
   const filePath = window.api.getPathForFile(file);
   if (!filePath) {
-    setStatus('<span class="err">Nepodařilo se zjistit cestu přetaženého souboru.</span>');
+    setStatus(`<span class="err">${escapeHtml(t('dropPathFailed'))}</span>`);
     return;
   }
   try {
@@ -1464,15 +1803,7 @@ document.addEventListener('drop', async (e) => {
       applyFolder(dropped.data);
     } else {
       if (!confirmDiscard()) return;
-      currentFile = dropped.filePath;
-      hideWelcome();
-      setEditorSource(dropped.content);
-      $('file-name').textContent = currentFile;
-      setDirty(false);
-      rememberRecent(currentFile);
-      window.api.watchFile(currentFile);
-      await parse();
-      zoomFit();
+      await adoptFile(dropped.filePath, dropped.content);
     }
   } catch (err) {
     setStatus(`<span class="err">${escapeHtml(err.message)}</span>`);
@@ -1480,30 +1811,101 @@ document.addEventListener('drop', async (e) => {
 });
 
 // ------------------------------------------------- go to definition
+function collectDefinitions(source) {
+  // Track brace nesting so duplicate short ids under different parents
+  // resolve to the correct occurrence of a hierarchical id (sys.app).
+  const types = 'person|softwareSystem|container|component|customElement|element|' +
+    'deploymentNode|infrastructureNode|containerInstance|softwareSystemInstance|' +
+    'deploymentEnvironment|group';
+  const defRe = new RegExp(`([A-Za-z_][\\w-]*)\\s*=\\s*(${types})\\b\\s*(?:"([^"]*)")?`, 'gi');
+  const anonRe = new RegExp(`(^|[\\s{;])(${types})\\s+"([^"]+)"`, 'gi');
+  const blockRe = /\b(views|archetypes|styles|configuration|branding|terminology|properties|perspectives)\s*\{/gi;
+  const slug = (name) => String(name || 'element').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'element';
+  const definitions = [];
+  const stack = []; // qualified id | 'skip' | null
+  let pendingId = null;
+  let pendingSkip = false;
+  let inBlockComment = false;
+  const parentQualified = () => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i] && stack[i] !== 'skip') return stack[i];
+    }
+    return null;
+  };
+  source.split('\n').forEach((rawLine, lineIndex) => {
+    let line = rawLine;
+    if (inBlockComment) {
+      const end = line.indexOf('*/');
+      if (end < 0) return;
+      line = line.slice(end + 2);
+      inBlockComment = false;
+    }
+    const blockStart = line.indexOf('/*');
+    if (blockStart >= 0 && line.indexOf('*/', blockStart) < 0) {
+      line = line.slice(0, blockStart);
+      inBlockComment = true;
+    }
+    line = line.replace(/\/\/.*$/, '').replace(/^\s*#.*$/, '');
+    const events = [];
+    const noStrings = line.replace(/"[^"]*"/g, (m) => ' '.repeat(m.length));
+    for (let i = 0; i < noStrings.length; i++) {
+      if (noStrings[i] === '{' || noStrings[i] === '}') events.push({ index: i, kind: noStrings[i] });
+    }
+    for (const m of line.matchAll(blockRe)) events.push({ index: m.index, kind: 'block' });
+    for (const m of line.matchAll(defRe)) {
+      events.push({ index: m.index, kind: 'def', short: m[1], name: m[3] });
+    }
+    for (const m of line.matchAll(anonRe)) {
+      if (/=\s*$/.test(line.slice(0, m.index + m[1].length))) continue;
+      events.push({ index: m.index + m[1].length, kind: 'def', short: slug(m[3]), name: m[3], anon: true });
+    }
+    events.sort((a, b) => a.index - b.index);
+    for (const ev of events) {
+      if (ev.kind === 'block') { pendingSkip = true; pendingId = null; }
+      else if (ev.kind === 'def') {
+        if (stack.includes('skip') || pendingSkip) continue;
+        const parent = parentQualified();
+        const qualified = parent && !ev.anon ? `${parent}.${ev.short}` : ev.short;
+        definitions.push({
+          qualified,
+          candidates: new Set([qualified, ev.short,
+            parent ? `${parent}.${ev.short}` : ev.short,
+            ...(ev.name ? [slug(ev.name)] : [])]),
+          line: lineIndex + 1,
+        });
+        pendingId = qualified;
+      } else if (ev.kind === '{') {
+        stack.push(pendingSkip ? 'skip' : (pendingId || null));
+        pendingSkip = false;
+        pendingId = null;
+      } else if (ev.kind === '}') {
+        stack.pop();
+        pendingId = null;
+      }
+    }
+  });
+  return definitions;
+}
 function findDefinitionLine(id) {
+  const definitions = collectDefinitions(getEditorSource());
+  const exact = definitions.find(d => d.qualified === id);
+  if (exact) return exact.line;
+  const candidate = definitions.filter(d => d.candidates.has(id));
+  if (candidate.length) return candidate[0].line;
   const short = String(id).split('.').pop();
-  const escaped = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const patterns = [
-    new RegExp(`^\\s*${escaped}\\s*=`),
-    new RegExp(`\\b${escaped}\\s*=\\s*(person|softwareSystem|container|component|deploymentNode|infrastructureNode|containerInstance|softwareSystemInstance)\\b`, 'i'),
-  ];
-  const lines = getEditorSource().split('\n');
-  for (const pattern of patterns) {
-    const index = lines.findIndex(line => pattern.test(line));
-    if (index >= 0) return index + 1;
-  }
-  return null;
+  const byShort = definitions.filter(d => d.candidates.has(short));
+  return byShort.length ? byShort[0].line : null;
 }
 function goToDefinition(id) {
   const line = findDefinitionLine(id);
   if (!line) {
-    setStatus(`Definice prvku ${escapeHtml(id)} v otevřeném souboru není ` +
-      '(pravděpodobně je z !include nebo jiného souboru).');
+    setStatus(escapeHtml(t('definitionNotFound', { id })));
     return false;
   }
   if ($('main').dataset.layout === 'diagram') setLayoutMode('split');
   goToLine(line);
-  setStatus(`Definice prvku ${escapeHtml(id)} — řádek ${line}.`);
+  setStatus(escapeHtml(t('definitionAtLine', { id, line })));
   return true;
 }
 $('diagram').addEventListener('dblclick', (e) => {
@@ -1523,22 +1925,23 @@ editor.addEventListener('click', (e) => {
   const element = currentModel.elements.find(el => el.id === word) ||
     currentModel.elements.find(el => el.id.split('.').pop() === word.split('.').pop());
   if (!element) {
-    setStatus(`Prvek ${escapeHtml(word)} v modelu není.`);
+    setStatus(escapeHtml(t('elementNotInModel', { id: word })));
     return;
   }
   selectedElementId = element.id;
+  selectedRelationshipId = null;
   panelSelection = { kind: 'element', id: element.id };
   applySelection();
-  renderFileTree();
+  renderModelPanel();
   const node = $('diagram').querySelector(`.node[data-id="${CSS.escape(element.id)}"]`);
   if (node) {
     node.scrollIntoView({ block: 'center', inline: 'center' });
-    setStatus(`Prvek ${escapeHtml(element.id)} zvýrazněn v diagramu.`);
+    setStatus(escapeHtml(t('elementHighlighted', { id: element.id })));
   } else {
-    const view = currentViews.find(v => (v.memberElements || []).includes(element.id));
-    setStatus(view
-      ? `Prvek ${escapeHtml(element.id)} není v aktuálním pohledu — najdeš ho v pohledu „${escapeHtml(view.title)}“ (panel → Pohledy).`
-      : `Prvek ${escapeHtml(element.id)} není v žádném pohledu.`);
+    const view = currentViews.find(v => viewContainsElement(v, element.id));
+    setStatus(escapeHtml(view
+      ? t('elementNotInCurrentView', { id: element.id, title: view.title })
+      : t('elementNotInAnyView', { id: element.id })));
   }
 });
 
@@ -1566,21 +1969,22 @@ $('diagram-viewport').addEventListener('contextmenu', (e) => {
   if (node) {
     const id = node.dataset.id;
     showContextMenu(e.clientX, e.clientY, [
-      { label: `Kopírovat ID (${id})`, action: async () => {
-          try { await navigator.clipboard.writeText(id); setStatus(`ID ${escapeHtml(id)} zkopírováno.`); }
-          catch { setStatus(`ID prvku: ${escapeHtml(id)}`); }
+      { label: t('copyId', { id }), action: async () => {
+          try { await navigator.clipboard.writeText(id); setStatus(escapeHtml(t('idCopied', { id }))); }
+          catch { setStatus(escapeHtml(t('elementIdIs', { id }))); }
         } },
-      { label: 'Přejít na definici', action: () => goToDefinition(id) },
-      { label: 'Zvýraznit vazby', action: () => {
+      { label: t('goToDefinition'), action: () => goToDefinition(id) },
+      { label: t('highlightRelations'), action: () => {
           selectedElementId = id;
+          selectedRelationshipId = null;
           panelSelection = { kind: 'element', id };
-          applySelection(); renderFileTree();
+          applySelection(); renderModelPanel();
         } },
     ]);
   } else {
     showContextMenu(e.clientX, e.clientY, [
-      { label: 'Přizpůsobit oknu', action: zoomFit },
-      { label: 'Reset layoutu', action: resetLayout },
+      { label: t('fitWindow'), action: zoomFit },
+      { label: t('resetLayoutShort'), action: resetLayout },
       { separator: true },
       { label: 'Export SVG', action: () => doExport('svg') },
       { label: 'Export PNG', action: () => doExport('png') },
@@ -1618,6 +2022,7 @@ async function navigateHistory(delta) {
       await showView();
       zoomFit();
       renderFileTree();
+      renderModelPanel();
     }
   } finally {
     historyNavigating = false;
@@ -1666,7 +2071,7 @@ function updateMinimapViewport() {
 }
 $('diagram-viewport').addEventListener('scroll', updateMinimapViewport);
 $('btn-minimap').addEventListener('click', () => {
-  localStorage.setItem('minimapVisible', minimapVisible() ? '0' : '1');
+  lsSet('minimapVisible', minimapVisible() ? '0' : '1');
   updateMinimap();
 });
 (() => {
@@ -1684,14 +2089,24 @@ $('btn-minimap').addEventListener('click', () => {
 
 // ------------------------------------------------- find & replace
 $('find-bar').innerHTML =
-  '<input id="find-input" type="text" placeholder="Hledat">' +
+  '<input id="find-input" type="text">' +
   '<span id="find-count"></span>' +
-  '<button id="find-prev" title="Předchozí (Shift+Enter)">↑</button>' +
-  '<button id="find-next" title="Další (Enter)">↓</button>' +
-  '<input id="replace-input" type="text" placeholder="Nahradit">' +
-  '<button id="replace-one">Nahradit</button>' +
-  '<button id="replace-all">Nahradit vše</button>' +
-  '<button id="find-close" title="Zavřít (Esc)">✕</button>';
+  '<button id="find-prev">↑</button>' +
+  '<button id="find-next">↓</button>' +
+  '<input id="replace-input" type="text">' +
+  '<button id="replace-one"></button>' +
+  '<button id="replace-all"></button>' +
+  '<button id="find-close">✕</button>';
+function localizeFindBar() {
+  $('find-input').placeholder = t('findPlaceholder');
+  $('replace-input').placeholder = t('replacePlaceholder');
+  $('find-prev').title = t('prevMatch');
+  $('find-next').title = t('nextMatch');
+  $('replace-one').textContent = t('replace');
+  $('replace-all').textContent = t('replaceAll');
+  $('find-close').title = t('closeEsc');
+}
+localizeFindBar();
 function computeFindMatches() {
   const query = $('find-input').value;
   findMatches = [];
@@ -1706,7 +2121,7 @@ function computeFindMatches() {
   }
   if (findCurrent >= findMatches.length) findCurrent = findMatches.length - 1;
   $('find-count').textContent = query
-    ? (findMatches.length ? `${findCurrent + 1} / ${findMatches.length}` : '0 shod')
+    ? (findMatches.length ? `${findCurrent + 1} / ${findMatches.length}` : t('noMatches'))
     : '';
   updateHighlight();
 }
@@ -1749,6 +2164,7 @@ for (const id of ['find-input', 'replace-input']) {
   });
 }
 $('replace-one').addEventListener('click', () => {
+  if (foldedStarts.size) { unfoldAll(); findCurrent = 0; computeFindMatches(); }
   if (findCurrent < 0 || !findMatches[findCurrent]) return;
   const match = findMatches[findCurrent];
   editor.setRangeText($('replace-input').value, match.start, match.end, 'end');
@@ -1757,6 +2173,7 @@ $('replace-one').addEventListener('click', () => {
   if (findMatches.length) gotoFindMatch(0);
 });
 $('replace-all').addEventListener('click', () => {
+  if (foldedStarts.size) { unfoldAll(); findCurrent = 0; computeFindMatches(); }
   if (!findMatches.length) return;
   const replacement = $('replace-input').value;
   let text = editor.value;
@@ -1768,7 +2185,7 @@ $('replace-all').addEventListener('click', () => {
   scheduleParse();
   findCurrent = 0;
   computeFindMatches();
-  setStatus(`Nahrazeno ${count} výskytů.`);
+  setStatus(escapeHtml(t('replacedCount', { count })));
 });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -1805,8 +2222,8 @@ function showAutocomplete(force) {
   if ((before.match(/"/g) || []).length % 2 === 1) { hideAutocomplete(); return; }
   const lower = word.toLowerCase();
   const candidates = [
-    ...DSL_KEYWORD_COMPLETIONS.map(text => ({ text, kind: 'klíčové slovo' })),
-    ...currentModel.elements.map(e => ({ text: e.id, kind: e.type || 'prvek' })),
+    ...DSL_KEYWORD_COMPLETIONS.map(text => ({ text, kind: t('keywordKind') })),
+    ...currentModel.elements.map(e => ({ text: e.id, kind: e.type || t('elementKind') })),
   ].filter(c => c.text.toLowerCase().startsWith(lower) && c.text !== word);
   const seen = new Set();
   autocompleteItems = candidates.filter(c =>
@@ -1886,38 +2303,35 @@ editor.addEventListener('blur', () => setTimeout(hideAutocomplete, 150));
 // ------------------------------------------------- command palette
 function paletteCommands() {
   const commands = [
-    { label: 'Otevřít soubor…', hint: 'Ctrl+O', action: open },
-    { label: 'Otevřít složku…', hint: 'Ctrl+Shift+O', action: openFolder },
-    { label: 'Uložit', hint: 'Ctrl+S', action: () => save(false) },
-    { label: 'Uložit jako…', hint: 'Ctrl+Shift+S', action: () => save(true) },
-    { label: 'Hledat v editoru', hint: 'Ctrl+F', action: () => openFind(false) },
-    { label: 'Hledat a nahradit', hint: 'Ctrl+H', action: () => openFind(true) },
-    { label: 'Boční panel souborů', hint: 'Ctrl+B', action: toggleSidebar },
-    { label: 'Jen editor', hint: 'Ctrl+1', action: () => setLayoutMode('editor') },
-    { label: 'Editor i diagram', hint: 'Ctrl+2', action: () => setLayoutMode('split') },
-    { label: 'Jen diagram', hint: 'Ctrl+3', action: () => setLayoutMode('diagram') },
-    { label: 'Přizpůsobit diagram oknu', hint: 'Ctrl+0', action: zoomFit },
-    { label: 'Reset layoutu pohledu', action: resetLayout },
-    { label: 'Minimapa zap/vyp', action: () => $('btn-minimap').click() },
-    { label: 'Dokumentace a ADR', action: openDocs },
-    { label: 'Nastavení', hint: 'Ctrl+,', action: () => openSettings('general') },
-    { label: 'Zkontrolovat aktualizace', action: checkUpdate },
-    { label: 'Příklad: Getting Started', action: () => loadExample('getting-started') },
-    { label: 'Příklad: Big Bank plc', action: () => loadExample('big-bank') },
+    { label: t('cmdOpenFile'), hint: 'Ctrl+O', action: open },
+    { label: t('cmdOpenFolder'), hint: 'Ctrl+Shift+O', action: openFolder },
+    { label: t('save'), hint: 'Ctrl+S', action: () => save(false) },
+    { label: t('cmdSaveAs'), hint: 'Ctrl+Shift+S', action: () => save(true) },
+    { label: t('cmdFind'), hint: 'Ctrl+F', action: () => openFind(false) },
+    { label: t('cmdFindReplace'), hint: 'Ctrl+H', action: () => openFind(true) },
+    { label: t('cmdSidebar'), hint: 'Ctrl+B', action: toggleSidebar },
+    { label: t('editorOnly'), hint: 'Ctrl+1', action: () => setLayoutMode('editor') },
+    { label: t('split'), hint: 'Ctrl+2', action: () => setLayoutMode('split') },
+    { label: t('diagramOnly'), hint: 'Ctrl+3', action: () => setLayoutMode('diagram') },
+    { label: t('cmdFitDiagram'), hint: 'Ctrl+0', action: zoomFit },
+    { label: t('cmdResetLayout'), action: resetLayout },
+    { label: t('cmdMinimapToggle'), action: () => $('btn-minimap').click() },
+    { label: t('cmdDocs'), action: openDocs },
+    { label: t('cmdSettings'), hint: 'Ctrl+,', action: () => openSettings('general') },
+    { label: t('cmdCheckUpdates'), action: checkUpdate },
+    { label: t('cmdExample', { name: 'Getting Started' }), action: () => loadExample('getting-started') },
+    { label: t('cmdExample', { name: 'Big Bank plc' }), action: () => loadExample('big-bank') },
   ];
   for (const [format, label] of EXPORT_FORMATS) {
-    commands.push({ label: `Export: ${label}`, action: () => doExport(format) });
+    commands.push({ label: t('cmdExport', { label: label || t('themeJson') }),
+      action: () => doExport(format) });
   }
   for (const view of currentViews) {
-    commands.push({ label: `Pohled: ${view.title}`, hint: view.type, action: async () => {
-      currentViewKey = view.key;
-      await showView();
-      zoomFit();
-      renderFileTree();
-    } });
+    commands.push({ label: t('cmdView', { title: view.title }), hint: view.type,
+      action: () => switchViewInMemory(view.key) });
   }
   for (const file of recentFiles()) {
-    commands.push({ label: `Nedávný: ${file.split(/[\\/]/).pop()}`, hint: file,
+    commands.push({ label: t('cmdRecent', { name: file.split(/[\\/]/).pop() }), hint: file,
       action: () => openRecentFile(file) });
   }
   return commands;
@@ -1933,7 +2347,7 @@ function renderPalette() {
     `<button data-palette="${i}" class="${i === paletteIndex ? 'active' : ''}">` +
     `<span>${escapeHtml(c.label)}</span>` +
     (c.hint ? `<span class="palette-hint">${escapeHtml(c.hint)}</span>` : '') +
-    '</button>').join('') || '<div class="menu-empty">Žádný příkaz</div>';
+    '</button>').join('') || `<div class="menu-empty">${t('noCommand')}</div>`;
   $('palette-list').querySelectorAll('[data-palette]').forEach(btn =>
     btn.addEventListener('click', () => runPaletteCommand(Number(btn.dataset.palette))));
 }
@@ -1992,7 +2406,7 @@ function applyEditorFontSize(size) {
   $('settings-font-size').value = clamped;
   $('settings-font-size-value').textContent = `${clamped} px`;
   charWidthCache = 0;
-  localStorage.setItem('editorFontSize', String(clamped));
+  lsSet('editorFontSize', String(clamped));
   renderGutter();
   updateHighlight();
 }
@@ -2011,21 +2425,59 @@ function escapeHtml(s) {
     $('settings-current-version').textContent = appVersion;
     renderStatusVersion();
   } catch {}
+  if (window.api.setLanguage) window.api.setLanguage(currentLang);
+  $('folder-name').textContent = t('folderDefault');
+  $('settings-update-status').textContent = t('updateAutoNote');
   applyEditorFontSize(localStorage.getItem('editorFontSize') || 13);
   setLayoutMode(localStorage.getItem('layoutMode') || 'split');
   const savedWidth = Number(localStorage.getItem('editorWidth'));
   if (savedWidth >= 280) $('editor-pane').style.width = `${savedWidth}px`;
   if (localStorage.getItem('sidebarVisible') === '1') setSidebarVisible(true);
-  const draft = localStorage.getItem('draft');
-  if (draft) {
-    setEditorSource(draft);
-    $('file-name').textContent = 'workspace.dsl (rozpracováno)';
+  // Restore the draft with its file identity: Ctrl+S after a restart
+  // saves the original file. Legacy drafts are plain source text.
+  let draft = null;
+  try {
+    const raw = localStorage.getItem('draft');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        draft = parsed && parsed.v === 2 && typeof parsed.content === 'string'
+          ? parsed : { content: raw, filePath: null, dirty: true };
+      } catch { draft = { content: raw, filePath: null, dirty: true }; }
+    }
+  } catch {}
+  if (draft && draft.content) {
+    currentFile = draft.filePath || null;
+    currentExampleName = draft.exampleName || null;
+    resetPanelSelection();
+    setEditorSource(draft.content);
+    $('file-name').textContent = currentFile ||
+      (currentExampleName ? t('exampleLabel', { name: currentExampleName }) : t('draftLabel'));
+    baseContentHash = draft.baseHash || null;
+    setDirty(!!draft.dirty);
+    let diskChanged = false;
+    if (currentFile) {
+      window.api.watchFile(currentFile);
+      try {
+        const onDisk = await window.api.readFilePath(currentFile);
+        lastSavedContent = onDisk.content;
+        if (!draft.dirty && onDisk.content !== draft.content) {
+          // clean draft but the file moved on while we were closed
+          setEditorSource(onDisk.content);
+          baseContentHash = hashContent(onDisk.content);
+        } else if (draft.dirty && draft.baseHash &&
+            hashContent(onDisk.content) !== draft.baseHash) {
+          diskChanged = true; // keep the unsaved draft, warn below
+        }
+      } catch { /* file gone: draft content is all we have */ }
+    }
     await parse();
     zoomFit();
+    if (diskChanged) setStatus(escapeHtml(t('diskChangedDraftKept')));
   } else {
     $('welcome').hidden = false;
     renderRecent();
-    setStatus('Připraveno — otevři soubor, složku, nebo příklad.');
+    setStatus(escapeHtml(t('readyStatus')));
   }
   updateCursorStatus();
 })();
