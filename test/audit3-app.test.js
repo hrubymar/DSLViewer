@@ -15,6 +15,7 @@ const vm = require('node:vm');
 const {
   parseWorkspaceTracked, scanFolder, atomicWriteFileSync,
   validateDroppedPath, sanitizeRecentsList, sourceTooLarge,
+  isSystemOrSensitivePath,
   readTextFileLimited,
 } = require('../src/main/folder');
 const {
@@ -482,4 +483,16 @@ test('Windows absolute paths in !include/!docs tokenize as one path', () => {
     docsResolver: (kind, p) => { docsSeen.push(p); return { sections: [] }; },
   });
   assert.deepStrictEqual(docsSeen, ['C:\\secret\\docs']);
+});
+
+test('system-path check: home under /private/var (macOS temp) does not taint files', () => {
+  if (process.platform === 'win32') return; // posix roots only
+  const home = '/private/var/folders/ab/T/fakehome';
+  assert.strictEqual(
+    isSystemOrSensitivePath(home + '/proj/workspace.dsl', home), false);
+  assert.strictEqual(
+    isSystemOrSensitivePath(home + '/Library/workspace.dsl', home), true);
+  assert.strictEqual(
+    isSystemOrSensitivePath('/private/var/folders/ab/T/other.dsl', home), true);
+  assert.strictEqual(isSystemOrSensitivePath('/etc/passwd', home), true);
 });

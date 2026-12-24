@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.30.5**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.6**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -333,3 +333,12 @@ path instead of `C` + `:` + rest, which previously mangled the path
 and broke confinement checks on Windows. Backslashes in quoted
 strings are preserved unless they form a real escape. This was the
 actual Windows CI failure since 0.29.0. 176 tests.
+
+## 0.30.6
+
+macOS build fix: drop/recents path validation no longer taints
+everything under a home that itself lives in a system location
+(macOS temp homes under /private/var, Windows temp homes under
+AppData); paths inside home are judged by their home-relative
+components. Windows and Linux installers already built in 0.30.5.
+177 tests.

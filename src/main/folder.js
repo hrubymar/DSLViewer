@@ -159,10 +159,21 @@ function isSystemOrSensitivePath(p, homeDir) {
   const resolved = path.resolve(p);
   const lower = resolved.toLowerCase();
   if (resolved === path.parse(resolved).root) return true;
+  let insideHome = false;
   if (homeDir) {
     const home = path.resolve(homeDir);
     // Home itself and any ancestor of home (/, /home, C:\Users, ...)
     if (resolved === home || isPathInsideRoot(resolved, home)) return true;
+    insideHome = isPathInsideRoot(home, resolved);
+  }
+  // A path inside home is judged by its home-relative components,
+  // not by where home itself lives: macOS temp homes sit under
+  // /private/var and Windows temp homes under AppData, and neither
+  // must taint everything below them.
+  if (insideHome) {
+    const rel = path.relative(path.resolve(homeDir), resolved)
+      .split(/[\\/]+/).filter(Boolean).map(c => c.toLowerCase());
+    return rel.some(c => SENSITIVE_COMPONENTS.has(c));
   }
   for (const root of SYSTEM_ROOTS_POSIX) {
     if (lower === root || lower.startsWith(root + '/')) return true;
