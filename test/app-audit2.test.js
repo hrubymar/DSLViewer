@@ -22,7 +22,8 @@ const { resolveView } = require('../src/core/workspace');
 const { renderSvg } = require('../src/core/layout');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-audit2-'));
-const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8')
+  .replace(/\r\n/g, '\n'); // Windows checkout may use CRLF
 
 test('escapeCssAttrValue cannot break out of <style> or the selector', () => {
   const evil = 'x</style><script>alert(1)</script>"\'\\]{}';
@@ -102,10 +103,12 @@ test('atomicWriteFileSync replaces content, keeps mode, leaves no temp', () => {
   const dir = tmp();
   const target = path.join(dir, 'workspace.dsl');
   fs.writeFileSync(target, 'old');
-  fs.chmodSync(target, 0o640);
+  if (process.platform !== 'win32') fs.chmodSync(target, 0o640);
   atomicWriteFileSync(target, 'new content');
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'new content');
-  assert.strictEqual(fs.statSync(target).mode & 0o777, 0o640);
+  if (process.platform !== 'win32') {
+    assert.strictEqual(fs.statSync(target).mode & 0o777, 0o640);
+  }
   assert.deepStrictEqual(fs.readdirSync(dir), ['workspace.dsl']);
 });
 
@@ -151,12 +154,14 @@ test('synthetic components view renders with manual layout (export path)', async
   assert.match(main, /sanitizeManualLayouts\(manualLayouts\)\[view\.key\]/);
 });
 
-test('downloadAsset does not follow a pre-planted symlink at destination', async () => {
+test('downloadAsset does not follow a pre-planted symlink at destination', async (t) => {
   const dir = tmp();
   const victim = path.join(dir, 'victim.txt');
   fs.writeFileSync(victim, 'keep me');
   const destination = path.join(dir, 'DSLViewer-1.0.AppImage');
-  fs.symlinkSync(victim, destination);
+  try { fs.symlinkSync(victim, destination); } catch (e) {
+    if (['EPERM','EACCES','ENOSYS'].includes(e.code)) return t.skip('symlink not permitted'); throw e;
+  }
   const payload = Buffer.alloc(2 * 1024 * 1024, 7);
   const digest = 'sha256:' + crypto.createHash('sha256').update(payload).digest('hex');
   const fetchOk = async () => ({

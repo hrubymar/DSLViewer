@@ -168,10 +168,12 @@ test('V3/S16: CLI refuses input=output, unknown flags, missing values, extra pos
   assert.equal(fs.readFileSync(victim, 'utf8'), dsl);
   // via symlink
   const link = path.join(dir, 'link');
-  fs.symlinkSync(dir, link);
-  res = cli(['export', victim, '-format', 'dsl', '-output', link]);
-  assert.notEqual(res.status, 0);
-  assert.equal(fs.readFileSync(victim, 'utf8'), dsl);
+  try {
+    fs.symlinkSync(dir, link, 'junction');
+    res = cli(['export', victim, '-format', 'dsl', '-output', link]);
+    assert.notEqual(res.status, 0);
+    assert.equal(fs.readFileSync(victim, 'utf8'), dsl);
+  } catch (e) { if (!['EPERM','EACCES','ENOSYS'].includes(e.code)) throw e; }
 
   const other = path.join(dir, 'other.json');
   fs.writeFileSync(other, JSON.stringify({ model: {}, views: {} }));
@@ -579,7 +581,8 @@ test('S19: components ignore strings/templates, unicode names, symlink dirs, ski
   const dir = tmp();
   fs.mkdirSync(path.join(dir, 'real'));
   fs.writeFileSync(path.join(dir, 'real', 'b.ts'), 'export class B {}\n');
-  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'linked'));
+  try { fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'linked'), 'junction'); }
+  catch (e) { if (!['EPERM','EACCES','ENOSYS'].includes(e.code)) throw e; }
   fs.mkdirSync(path.join(dir, '.hidden'));
   fs.writeFileSync(path.join(dir, '.hidden', 'h.ts'), 'export class H {}\n');
   fs.writeFileSync(path.join(dir, 'main.ts'), [

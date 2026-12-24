@@ -22,7 +22,8 @@ const {
 } = require('../src/main/updater');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dslviewer-audit3-'));
-const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8')
+  .replace(/\r\n/g, '\n'); // Windows checkout may use CRLF
 const warningsText = (ws) => (ws.warnings || []).map(w => w.message).join('\n');
 
 // ------------------------------------------------------------- V1
@@ -116,10 +117,13 @@ test('V2: drop validation rejects roots/system/hidden/.txt, accepts workspace', 
   const config = path.join(home, '.config', 'app.json');
   fs.writeFileSync(config, '{}');
 
-  assert.strictEqual(validateDroppedPath('/', { homeDir: home }).ok, false);
+  assert.strictEqual(validateDroppedPath(path.parse(home).root,
+    { homeDir: home }).ok, false);
   assert.strictEqual(validateDroppedPath(home, { homeDir: home }).ok, false);
   assert.strictEqual(validateDroppedPath(path.dirname(home), { homeDir: home }).ok, false);
-  assert.strictEqual(validateDroppedPath('/etc', { homeDir: home }).ok, false);
+  if (process.platform !== 'win32') {
+    assert.strictEqual(validateDroppedPath('/etc', { homeDir: home }).ok, false);
+  }
   assert.strictEqual(validateDroppedPath(txt, { homeDir: home }).ok, false);
   assert.strictEqual(validateDroppedPath(hidden, { homeDir: home }).ok, false);
   assert.strictEqual(validateDroppedPath(config, { homeDir: home }).ok, false);
@@ -364,12 +368,14 @@ test('S24/low: wiring for history, conflict, AppImage lock, CSP, formats', async
   assert.match(renderer, /pruneLocalStorage\(\)/);
 });
 
-test('S24: atomic write goes through a symlink instead of replacing it', () => {
+test('S24: atomic write goes through a symlink instead of replacing it', (t) => {
   const dir = tmp();
   const real = path.join(dir, 'real.dsl');
   const link = path.join(dir, 'link.dsl');
   fs.writeFileSync(real, 'old');
-  fs.symlinkSync(real, link);
+  try { fs.symlinkSync(real, link); } catch (e) {
+    if (['EPERM','EACCES','ENOSYS'].includes(e.code)) return t.skip('symlink not permitted'); throw e;
+  }
   atomicWriteFileSync(link, 'new');
   assert.ok(fs.lstatSync(link).isSymbolicLink());
   assert.strictEqual(fs.readFileSync(real, 'utf8'), 'new');
