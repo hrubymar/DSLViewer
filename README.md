@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.30.3**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.4**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -318,3 +318,9 @@ Actions annotations (visible via the public API when job logs need
 sign-in). Atomic writes that must not follow a symlink unlink the
 link before renaming, which is unreliable on Windows otherwise.
 175 tests.
+
+## 0.30.4
+
+Test runner diagnostics now extract the exact TAP `not ok` blocks
+(with assertion diagnostics) into GitHub Actions annotations instead
+of the output tail. 175 tests.

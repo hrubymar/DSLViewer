@@ -23,9 +23,24 @@ if (result.error) {
   process.exit(1);
 }
 if (result.status !== 0 && process.env.GITHUB_ACTIONS === 'true') {
-  const marker = out.indexOf('failing tests:');
-  const details = (marker >= 0 ? out.slice(marker) : out.slice(-8000))
-    .replace(/\x1b\[[0-9;]*m/g, '');
+  const clean = out.replace(/\x1b\[[0-9;]*m/g, '');
+  // TAP reporter: each failure is a 'not ok' line plus YAML diagnostics
+  // up to the next subtest. Extract exactly those blocks.
+  const lines = clean.split('\n');
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^not ok /.test(lines[i])) {
+      const block = [lines[i]];
+      for (let j = i + 1; j < lines.length &&
+           !/^# Subtest:/.test(lines[j]) && !/^not ok /.test(lines[j]); j++) {
+        block.push(lines[j]);
+      }
+      blocks.push(block.join('\n'));
+    }
+  }
+  const marker = clean.indexOf('failing tests:');
+  const details = blocks.length ? blocks.join('\n---\n')
+    : (marker >= 0 ? clean.slice(marker) : clean.slice(-8000));
   const escape = (s) => s.replace(/%/g, '%25')
     .replace(/\r/g, '%0D').replace(/\n/g, '%0A');
   for (let i = 0; i < details.length && i < 18000; i += 3000) {
