@@ -140,7 +140,11 @@ function tokenize(source, constants) {
       while (j < source.length && source[j] !== '"') {
         if (source[j] === '\\' && j + 1 < source.length) {
           const n = source[j + 1];
-          val += n === 'n' ? '\n' : n === 't' ? '\t' : n;
+          // Only \n, \t, \" and \\ are escapes; a backslash before
+          // anything else is literal, so quoted Windows paths such as
+          // "C:\\Users\\workspace.dsl" keep their separators.
+          val += n === 'n' ? '\n' : n === 't' ? '\t'
+            : (n === '"' || n === '\\') ? n : '\\' + n;
           j += 2;
         } else { if (source[j] === '\n') line++; val += source[j++]; }
       }
@@ -163,13 +167,23 @@ function tokenize(source, constants) {
     }
     // bare word / number / colour / url-ish token; ${...} stays inside it
     let j = i;
-    while (j < source.length && !/[\s{}()=*:,;"]/.test(source[j]) &&
+    while (j < source.length && !/[\s{}()=*,;"]/.test(source[j]) &&
            !source.startsWith('->', j) && !source.startsWith('-/>', j) &&
            !source.startsWith('==', j) && !source.startsWith('!=', j) &&
            !source.startsWith('&&', j) && !source.startsWith('||', j)) {
       if (source.startsWith('${', j)) {
         const close = source.indexOf('}', j + 2);
         if (close !== -1) { j = close + 1; continue; }
+      }
+      // Windows drive path (C:\\dir\\file.dsl, C:/dir/file.dsl) is one
+      // token, not ident + ':' + rest; the colon of a dynamic-view
+      // order (1: a -> b) is unaffected (digit before it, space after).
+      if (source[j] === ':') {
+        if (j === i + 1 && /[A-Za-z]/.test(source[i]) &&
+            (source[j + 1] === '\\' || source[j + 1] === '/')) {
+          j += 2; continue;
+        }
+        break;
       }
       j++;
     }

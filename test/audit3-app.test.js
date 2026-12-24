@@ -454,3 +454,32 @@ test('low: i18n parity renderer/main and no dead keys', () => {
   assert.ok(!('downloadFailed' in MAIN.en));
   assert.ok('updateTruncated' in MAIN.en && 'updateTruncated' in ctx.I.en);
 });
+
+test('Windows absolute paths in !include/!docs tokenize as one path', () => {
+  const { parseDsl } = require('../src/core/parser');
+  const seen = [];
+  const includeResolver = (p) => { seen.push(p); return [{ content: 'x = person "X"' }]; };
+  let ws = parseDsl(
+    'workspace "W" { model { !include C:\\secret\\frag.dsl } }',
+    { includeResolver });
+  assert.deepStrictEqual(seen, ['C:\\secret\\frag.dsl']);
+  assert.deepStrictEqual(ws.model.elements.map(e => e.id), ['x']);
+
+  seen.length = 0;
+  ws = parseDsl(
+    'workspace "W" { model { !include "C:\\secret\\frag.dsl" } }',
+    { includeResolver });
+  assert.deepStrictEqual(seen, ['C:\\secret\\frag.dsl']);
+
+  seen.length = 0;
+  ws = parseDsl(
+    'workspace "W" { model { !include C:/secret/frag.dsl } }',
+    { includeResolver });
+  assert.deepStrictEqual(seen, ['C:/secret/frag.dsl']);
+
+  const docsSeen = [];
+  parseDsl('workspace "W" { !docs C:\\secret\\docs model { a = person "A" } }', {
+    docsResolver: (kind, p) => { docsSeen.push(p); return { sections: [] }; },
+  });
+  assert.deepStrictEqual(docsSeen, ['C:\\secret\\docs']);
+});

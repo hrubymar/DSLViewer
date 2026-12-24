@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.30.4**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.5**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -324,3 +324,12 @@ link before renaming, which is unreliable on Windows otherwise.
 Test runner diagnostics now extract the exact TAP `not ok` blocks
 (with assertion diagnostics) into GitHub Actions annotations instead
 of the output tail. 175 tests.
+
+## 0.30.5
+
+Windows absolute paths in DSL directives (`!include C:\\dir\\file.dsl`,
+`!docs`, `extends`, `!components`, quoted or not) now tokenize as one
+path instead of `C` + `:` + rest, which previously mangled the path
+and broke confinement checks on Windows. Backslashes in quoted
+strings are preserved unless they form a real escape. This was the
+actual Windows CI failure since 0.29.0. 176 tests.
