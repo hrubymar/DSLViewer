@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.30.6**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.7**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -341,4 +341,11 @@ everything under a home that itself lives in a system location
 (macOS temp homes under /private/var, Windows temp homes under
 AppData); paths inside home are judged by their home-relative
 components. Windows and Linux installers already built in 0.30.5.
+177 tests.
+
+## 0.30.7
+
+macOS build fix, second round: home-relative path judging now uses
+the realpath of home, so /var vs /private/var (and symlinked homes)
+no longer climb out and re-enter through sensitive components.
 177 tests.

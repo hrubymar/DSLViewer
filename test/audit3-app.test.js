@@ -150,6 +150,23 @@ test('V2: drop validation rejects roots/system/hidden/.txt, accepts workspace', 
   assert.strictEqual(
     validateDroppedPath(inAppData, { homeDir: appDataHome }).ok, false);
 
+  // Home given through a symlink (macOS /var -> /private/var):
+  // the real file below the real home must not be tainted by the
+  // AppData component above home.
+  const realHome = path.join(home, 'AppData', 'realhome');
+  fs.mkdirSync(path.join(realHome, 'proj'), { recursive: true });
+  const realDsl = path.join(realHome, 'proj', 'workspace.dsl');
+  fs.writeFileSync(realDsl, 'workspace "W" {}');
+  const linkHome = path.join(home, 'linkhome');
+  try {
+    fs.symlinkSync(realHome, linkHome, 'junction');
+    assert.deepStrictEqual(
+      validateDroppedPath(realDsl, { homeDir: linkHome }),
+      { ok: true, kind: 'file' });
+  } catch (e) {
+    if (!['EPERM', 'EACCES', 'ENOSYS'].includes(e.code)) throw e;
+  }
+
   const recents = sanitizeRecentsList(
     [dsl, txt, hidden, config, '/', dsl, 42, null], { homeDir: home });
   assert.deepStrictEqual(recents, [path.resolve(dsl)]);

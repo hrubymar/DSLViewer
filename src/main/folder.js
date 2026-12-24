@@ -171,7 +171,11 @@ function isSystemOrSensitivePath(p, homeDir) {
   // /private/var and Windows temp homes under AppData, and neither
   // must taint everything below them.
   if (insideHome) {
-    const rel = path.relative(path.resolve(homeDir), resolved)
+    // Relative to the realpath of home: on macOS home may be given
+    // as /var/... while the file resolves to /private/var/..., and
+    // a naive relative path would climb out and re-enter through
+    // sensitive components (AppData) that are not below home.
+    const rel = path.relative(realpathLoose(homeDir), realpathLoose(resolved))
       .split(/[\\/]+/).filter(Boolean).map(c => c.toLowerCase());
     return rel.some(c => SENSITIVE_COMPONENTS.has(c));
   }
