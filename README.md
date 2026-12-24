@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.30.2**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.3**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -309,3 +309,12 @@ absolute path, so on Windows everything under %TEMP% (which lives in
 AppData) was rejected, including the test suite's own temp files.
 Sensitive components are now judged relative to the home directory;
 ~/AppData and ~/.ssh stay blocked. 175 tests.
+
+## 0.30.3
+
+Windows build diagnostics: `npm test` now runs through
+`tools/run-tests.js`, which reports failing-test details as GitHub
+Actions annotations (visible via the public API when job logs need
+sign-in). Atomic writes that must not follow a symlink unlink the
+link before renaming, which is unreliable on Windows otherwise.
+175 tests.

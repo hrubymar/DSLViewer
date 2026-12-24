@@ -93,6 +93,13 @@ function atomicWriteFileSync(target, data, options) {
     fs.closeSync(fd);
   }
   try {
+    // Renaming over a symlink itself is not reliable on Windows;
+    // when the link must not be followed, remove it first.
+    if (!follow) {
+      try {
+        if (fs.lstatSync(effective).isSymbolicLink()) fs.unlinkSync(effective);
+      } catch {}
+    }
     fs.renameSync(tmp, effective);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}

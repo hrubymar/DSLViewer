@@ -65,7 +65,7 @@
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
     "start": "electron .",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node tools/run-tests.js"
   },
-  "version": "0.30.2"
+  "version": "0.30.3"
 }
