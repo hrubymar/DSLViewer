@@ -134,6 +134,21 @@ test('V2: drop validation rejects roots/system/hidden/.txt, accepts workspace', 
   assert.deepStrictEqual(validateDroppedPath(proj, { homeDir: home }),
     { ok: true, kind: 'folder' });
 
+  // Home itself under AppData (Windows %TEMP% layout): files below
+  // home are fine, ~/AppData/... below home stays blocked.
+  const appDataHome = path.join(home, 'AppData', 'Local', 'Temp', 'fakehome');
+  fs.mkdirSync(path.join(appDataHome, 'proj'), { recursive: true });
+  const appDataDsl = path.join(appDataHome, 'proj', 'workspace.dsl');
+  fs.writeFileSync(appDataDsl, 'workspace "W" {}');
+  assert.deepStrictEqual(
+    validateDroppedPath(appDataDsl, { homeDir: appDataHome }),
+    { ok: true, kind: 'file' });
+  fs.mkdirSync(path.join(appDataHome, 'AppData'), { recursive: true });
+  const inAppData = path.join(appDataHome, 'AppData', 'workspace.dsl');
+  fs.writeFileSync(inAppData, 'workspace "W" {}');
+  assert.strictEqual(
+    validateDroppedPath(inAppData, { homeDir: appDataHome }).ok, false);
+
   const recents = sanitizeRecentsList(
     [dsl, txt, hidden, config, '/', dsl, 42, null], { homeDir: home });
   assert.deepStrictEqual(recents, [path.resolve(dsl)]);

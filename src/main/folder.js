@@ -165,7 +165,19 @@ function isSystemOrSensitivePath(p, homeDir) {
   if (comps.includes('windows') && /^[a-z]:$/i.test(path.parse(resolved).root.replace(/[\\/]$/, ''))) return true;
   if (comps.some(c => c === 'program files' || c === 'program files (x86)' ||
       c === 'programdata' || c === 'system volume information')) return true;
-  if (comps.some(c => SENSITIVE_COMPONENTS.has(c))) return true;
+  // Sensitive components are judged relative to home when the path is
+  // inside it: a home (or a test's temp home) may itself live under
+  // AppData/Library, and that must not taint everything below it,
+  // while ~/AppData/... and ~/.ssh/... stay blocked.
+  let judged = comps;
+  if (homeDir) {
+    const home = path.resolve(homeDir);
+    if (isPathInsideRoot(home, resolved) && resolved !== home) {
+      judged = path.relative(home, resolved).split(/[\\/]+/)
+        .filter(Boolean).map(c => c.toLowerCase());
+    }
+  }
+  if (judged.some(c => SENSITIVE_COMPONENTS.has(c))) return true;
   return false;
 }
 /**

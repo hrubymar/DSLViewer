@@ -6,7 +6,7 @@ Původní repo je monorepo s ~52 tisíci řádky Java kódu (core, DSL parser,
 exporty, Spring Boot aplikace…); podrobný rozbor je v
 [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
-Aktuální verze je **0.30.1**. Není to 1:1 kopie celého serveru: DSL editor
+Aktuální verze je **0.30.2**. Není to 1:1 kopie celého serveru: DSL editor
 s živým náhledem diagramu, parser, exporty, CLI a MCP server. Co chybí,
 je poctivě vypsané níže a v roadmapě v analýze.
 
@@ -300,3 +300,12 @@ Windows build fix: the test suite no longer fails on Windows CI
 (symlink tests skip when the OS forbids creating symlinks, Unix file
 mode is not asserted on Windows, source assertions tolerate CRLF
 checkouts). No application behaviour changes. 175 tests.
+
+## 0.30.2
+
+Windows build fix, second round: drop/recents path validation judged
+sensitive path components (AppData, Library, .ssh, ...) over the whole
+absolute path, so on Windows everything under %TEMP% (which lives in
+AppData) was rejected, including the test suite's own temp files.
+Sensitive components are now judged relative to the home directory;
+~/AppData and ~/.ssh stay blocked. 175 tests.
